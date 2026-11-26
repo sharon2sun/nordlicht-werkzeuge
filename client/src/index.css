@@ -1,0 +1,9 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body { @apply bg-surface text-ink font-sans antialiased; }
+  .num { font-variant-numeric: tabular-nums; }
+  :focus-visible { @apply outline outline-2 outline-offset-2 outline-aurora; }
+}

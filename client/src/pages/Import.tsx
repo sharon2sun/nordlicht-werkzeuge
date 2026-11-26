@@ -1,0 +1,242 @@
+import { useState } from 'react';
+import { IMPORT_STEPS, type FileKind, type ImportResult, type ImportStep, type RowError } from '../../../server/types';
+
+type ResultsByKind = Partial<Record<FileKind, ImportResult[]>>;
+
+const STATUS_LABEL: Record<ImportResult['status'], string> = {
+  imported: 'Imported',
+  skipped_duplicate: 'Skipped (already imported)',
+  failed: 'Rejected',
+};
+const STATUS_STYLE: Record<ImportResult['status'], string> = {
+  imported: 'bg-aurora-tint text-aurora-dark',
+  skipped_duplicate: 'bg-warn-tint text-warn',
+  failed: 'bg-reject-tint text-reject',
+};
+
+export default function Import() {
+  const [results, setResults] = useState<ResultsByKind>({});
+  const [busyKind, setBusyKind] = useState<FileKind | null>(null);
+  const [errors, setErrors] = useState<Partial<Record<FileKind, string>>>({});
+
+  async function upload(step: ImportStep, files: File[]) {
+    if (files.length === 0) return;
+    setBusyKind(step.kind);
+    setErrors((p) => ({ ...p, [step.kind]: undefined }));
+    try {
+      const body = new FormData();
+      body.append('kind', step.kind); // declared by the button, not guessed from the file name
+      files.forEach((f) => body.append('files', f));
+      const res = await fetch('/api/import', { method: 'POST', body });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? `Upload failed (${res.status})`);
+      setResults((p) => ({ ...p, [step.kind]: json.results as ImportResult[] }));
+    } catch (e) {
+      setErrors((p) => ({ ...p, [step.kind]: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      setBusyKind(null);
+    }
+  }
+
+  return (
+    <section className="space-y-8">
+      <div>
+        <h1 className="text-xl font-semibold">Import legacy data</h1>
+        <p className="mt-1 max-w-prose text-muted">
+          Work through the steps in order, so invoices can link to partners and accounts. Each step checks the
+          file&apos;s columns, not its name, and rejects a file that belongs to another step. Everything runs on this
+          machine. Uploading the same file twice changes nothing.
+        </p>
+        <OrderRule />
+      </div>
+
+      <ol className="space-y-4">
+        {IMPORT_STEPS.map((step) => (
+          <StepCard
+            key={step.kind}
+            step={step}
+            results={results[step.kind] ?? []}
+            busy={busyKind === step.kind}
+            locked={busyKind !== null}
+            error={errors[step.kind]}
+            onPick={(files) => void upload(step, files)}
+          />
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** Overall state of a step from its latest upload(s). */
+function stepStatus(results: ImportResult[]): ImportResult['status'] | null {
+  if (results.length === 0) return null;
+  if (results.some((r) => r.status === 'failed')) return 'failed';
+  if (results.some((r) => r.status === 'imported')) return 'imported';
+  return 'skipped_duplicate';
+}
+
+function StepCard(props: {
+  step: ImportStep;
+  results: ImportResult[];
+  busy: boolean;
+  locked: boolean;
+  error?: string;
+  onPick: (files: File[]) => void;
+}) {
+  const { step, results, busy, locked, error, onPick } = props;
+  const status = stepStatus(results);
+  return (
+    <li className="rounded border border-line bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4">
+        <div>
+          <h2 className="font-semibold">Step {step.step}: {step.title}</h2>
+          <p className="text-sm text-muted">{step.hint}</p>
+        </div>
+        <div className="flex items-center gap-3">
+          {status ? (
+            <span className={`rounded px-2 py-1 text-xs font-medium ${STATUS_STYLE[status]}`}>{STATUS_LABEL[status]}</span>
+          ) : (
+            <span className="text-xs text-muted">Not imported yet</span>
+          )}
+          <label
+            className={`inline-flex cursor-pointer items-center rounded border border-line bg-white px-3 py-1.5 text-sm font-medium focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-aurora ${
+              locked ? 'pointer-events-none opacity-60' : 'hover:border-ink'
+            }`}
+          >
+            {busy ? 'Importing…' : step.multiple ? 'Choose files' : 'Choose file'}
+            <input
+              type="file"
+              className="sr-only"
+              multiple={step.multiple}
+              disabled={locked}
+              onChange={(e) => {
+                const picked = Array.from(e.target.files ?? []);
+                e.target.value = ''; // allow picking the same file again
+                onPick(picked);
+              }}
+            />
+          </label>
+        </div>
+      </div>
+
+      {error && <p role="alert" className="mx-4 mb-4 rounded bg-reject-tint px-3 py-2 text-sm text-reject">{error}</p>}
+
+      {results.length > 0 && (
+        <div className="space-y-3 border-t border-line p-4" aria-live="polite">
+          {results.map((r) => <ResultCard key={`${r.runId}-${r.fileName}`} r={r} />)}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** The invoice ordering rule, in plain words, so a reviewer can read the behaviour before testing it. */
+function OrderRule() {
+  return (
+    <details className="mt-3 max-w-prose rounded border border-line bg-white text-sm">
+      <summary className="cursor-pointer px-4 py-2 font-medium">How invoice files are ordered</summary>
+      <div className="space-y-2 border-t border-line px-4 py-3 text-muted">
+        <p>
+          Upload order is not trusted. Each invoice file is read as a snapshot, so the result is the same whichever
+          file you upload first.
+        </p>
+        <ul className="list-disc space-y-1 pl-5">
+          <li>An <span className="font-mono">open</span> record that arrives after a <span className="font-mono">corrected</span> record for the same invoice number is rejected.</li>
+          <li>Two <span className="font-mono">corrected</span> records with different invoice dates: the later date wins and overwrites.</li>
+          <li>Two <span className="font-mono">corrected</span> records with the same invoice date: the stored record stays and the invoice is flagged for manual review, unless every field is identical, in which case nothing happens.</li>
+          <li>An <span className="font-mono">open</span> record that arrives after another <span className="font-mono">open</span> record overwrites it.</li>
+        </ul>
+      </div>
+    </details>
+  );
+}
+
+function ResultCard({ r }: { r: ImportResult }) {
+  return (
+    <article className="rounded border border-line">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+        <div>
+          <div className="font-mono text-sm font-medium">{r.fileName}</div>
+          <div className="font-mono text-xs text-muted" title={r.fileSha256}>
+            sha256 {r.fileSha256.slice(0, 12)}… · run #{r.runId}
+          </div>
+        </div>
+        <span className={`rounded px-2 py-1 text-xs font-medium ${STATUS_STYLE[r.status]}`}>{STATUS_LABEL[r.status]}</span>
+      </header>
+      {r.message && <p className="px-4 pt-3 text-sm text-muted">{r.message}</p>}
+      {r.status !== 'failed' && (
+        <dl className="grid grid-cols-2 gap-4 px-4 py-4 text-sm sm:grid-cols-5">
+          <Stat label="Rows read" value={r.total} />
+          <Stat label="Inserted" value={r.inserted} />
+          <Stat label="Updated" value={r.updated} />
+          <Stat label="Rejected" value={r.rejected} tone={r.rejected > 0 ? 'reject' : undefined} />
+          <Stat label="Needs review" value={r.flagged} tone={r.flagged > 0 ? 'warn' : undefined} />
+        </dl>
+      )}
+      {r.errors.length > 0 && <ErrorTable errors={r.errors} />}
+    </article>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: number; tone?: 'reject' | 'warn' }) {
+  const color = tone === 'reject' ? 'text-reject' : tone === 'warn' ? 'text-warn' : '';
+  return (
+    <div>
+      <dt className="text-muted">{label}</dt>
+      <dd className={`num text-lg font-semibold ${color}`}>{value.toLocaleString('en-US')}</dd>
+    </div>
+  );
+}
+
+const MAX_SHOWN = 200;
+
+function ErrorTable({ errors }: { errors: RowError[] }) {
+  const rejected = errors.filter((e) => e.severity === 'rejected').length;
+  const flagged = errors.length - rejected;
+  const parts = [
+    rejected > 0 ? `${rejected} rejected` : null,
+    flagged > 0 ? `${flagged} need${flagged === 1 ? 's' : ''} review` : null,
+  ].filter(Boolean);
+  return (
+    <details className="border-t border-line" open={errors.length <= 10}>
+      <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
+        {parts.join(', ')}: file, row, field and reason
+      </summary>
+      <div className="overflow-x-auto px-4 pb-4">
+        <table className="w-full text-left text-sm">
+          <thead className="text-muted">
+            <tr>
+              <th className="py-1 pr-4 font-medium">Outcome</th>
+              <th className="py-1 pr-4 font-medium">File</th>
+              <th className="py-1 pr-4 font-medium">Row</th>
+              <th className="py-1 pr-4 font-medium">Field</th>
+              <th className="py-1 pr-4 font-medium">Problem</th>
+              <th className="py-1 font-medium">Value</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {errors.slice(0, MAX_SHOWN).map((e, i) => (
+              <tr key={i} className="align-top">
+                <td className="py-1.5 pr-4">
+                  <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${e.severity === 'rejected' ? 'bg-reject-tint text-reject' : 'bg-warn-tint text-warn'}`}>
+                    {e.severity === 'rejected' ? 'Rejected' : 'Review'}
+                  </span>
+                </td>
+                <td className="py-1.5 pr-4 font-mono text-xs">{e.file}</td>
+                <td className="num py-1.5 pr-4">{e.row}</td>
+                <td className="py-1.5 pr-4 font-mono text-xs">{e.field}</td>
+                <td className="py-1.5 pr-4">{e.message}</td>
+                <td className="py-1.5 font-mono text-xs text-muted">{e.rawValue ?? '(empty)'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {errors.length > MAX_SHOWN && (
+          <p className="pt-2 text-xs text-muted">
+            Showing the first {MAX_SHOWN} of {errors.length}. The full list is stored with the import run.
+          </p>
+        )}
+      </div>
+    </details>
+  );
+}
