@@ -125,7 +125,7 @@ export function parsePartnerRow(cells: Record<string, string>): PartnerRowResult
   }
 
   /* ---- city, comment out, not important ---- */
-  // const city = get('city');
+  const city = get('city');
   // if (city === '') reviews.push({ field: 'city', message: 'City is empty.', rawValue: null });
 
   /* ---- created (optional) ---- */
