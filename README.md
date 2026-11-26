@@ -41,7 +41,7 @@ The database file (data/agentf.db) is created automatically on first run. No set
    - bank_transactions.json
 4. Each import shows: inserted / updated / rejected count with row-level error details
 5. Go to Reconcile to see unmatched transactions and unpaid invoices
-6. Click any invoice or transaction to trace it back to its source file row
+6. Run reconciliation or manually match records; source file and row are shown alongside each item
 
 ## Project Structure
 
@@ -67,7 +67,6 @@ client/
     pages/
       Import.tsx           File upload and import results
       Reconcile.tsx        Unmatched items and reconciliation
-      Trace.tsx            Source traceability view
     components/            Table, Badge, Card (shadcn-style)
     main.tsx
 
@@ -82,14 +81,13 @@ data/                      SQLite database (gitignored, created on first run)
 | GET | /api/import/runs | List all import runs with counts |
 | GET | /api/reconcile/unmatched | Bank transactions with no invoice match |
 | GET | /api/reconcile/unpaid | Invoices not yet paid or reconciled |
-| GET | /api/trace/:invoiceNo | Full trace for one invoice (source to partner to bank tx) |
 
 ## Evaluation Criteria Mapping
 
 | Criterion | How This Project Addresses It |
 |-----------|------------------------------|
 | Incremental idempotent import | File hash dedup plus INSERT OR REPLACE on business key (invoice_no, partner_no) |
-| Traceability | Every row stores source_file and source_row; Trace page links source to database to reconciliation |
+| Traceability | Every row stores source_file and source_row; reconciliation lists display source file and row |
 | Reproducibility | npm run reset-db then npm run dev gives identical results from same files |
 | Data security | All processing local, SQLite file never leaves machine, no external API calls |
 | Error handling UX | Rejected rows show exact file, row number, field, and human-readable reason |

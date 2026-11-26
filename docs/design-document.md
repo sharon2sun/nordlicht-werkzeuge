@@ -70,10 +70,14 @@ Matching priority is deterministic and fully auditable, with no AI or ML:
 
 1. Reference regex extraction — extract invoice number from the `reference` field (high confidence)
 2. IBAN match — transaction IBAN matches a partner's stored IBAN (medium confidence)
-3. Amount plus date heuristic — exact EUR amount match within plus or minus 3 calendar days (low confidence)
+3. Amount plus date heuristic — exact EUR amount match within plus or minus 3 calendar days of the invoice due date (or invoice date when no due date exists; low confidence)
 4. Unmatched — status set to `'error'`, flagged for manual review
 
+USD transactions are converted using the USD/EUR rate for their booking date before amount/date matching. If no rate is available, reference and IBAN matching remain available, but amount/date matching cannot be used.
+
 Every match must be explainable to a German tax auditor. A probabilistic model is not defensible in a financial audit.
+
+Manual matching is available from both the unmatched-transaction and unpaid-invoice lists. A reviewer can select one transaction with one or more invoices, or one invoice with one or more transactions. Each pair is stored as a `manual` reconciliation with the required explanation, and all selected records are marked `success`. Invoice data conflicts are not eligible for this action.
 
 Cascade-on-update: when an invoice is updated, the system resets the invoice's `reconcile_status` to `'pending'`, queries `reconciliations` for any linked bank transaction, resets that bank transaction's `reconcile_status` to `'pending'`, and deletes the corresponding `reconciliations` row. This releases both records back into the matching pool. The same logic applies if a bank transaction is updated.
 
@@ -87,7 +91,7 @@ The schema consists of 7 tables: `partners`, `accounts`, `invoices`, `bank_trans
 
 Every data table carries `source_file`, `source_line`, and `batch_no` for traceability. The `invoices` and `bank_transactions` tables additionally carry `reconcile_status` (NULL, pending, success, error) and `reconcile_reason`. The `import_runs` table stores `file_hash_sha256`, `batch_no`, row counts, and `errors_json`.
 
-This design creates an unbreakable provenance chain: any database record can be traced to the exact source file, line number, and import batch. The Trace UI queries this chain and presents it as a breadcrumb.
+This design preserves provenance in the database: records retain their source file, row number, and import run for audit purposes. The UI shows source file and row alongside reconciliation items.
 
 ## 5. Extensibility Considerations
 

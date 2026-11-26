@@ -2,6 +2,12 @@ import { Router } from 'express';
 import multer from 'multer';
 import type Database from 'better-sqlite3';
 import { importFile } from './services/import';
+import {
+  confirmManualReconciliation,
+  getReconcileOverview,
+  ReconcileRequestError,
+  runReconciliation,
+} from './services/reconcile';
 import { IMPORT_STEPS } from './types';
 
 const upload = multer({
@@ -45,9 +51,18 @@ export function createRouter(db: Database.Database): Router {
     res.json({ runs: rows.map(({ errorsJson, ...r }) => ({ ...r, errors: JSON.parse(errorsJson) })) });
   });
 
-  // Planned: next work packages.
-  api.get('/reconcile', (_req, res) => res.status(501).json({ error: 'Not implemented yet.' }));
-  api.get('/trace/:table/:key', (_req, res) => res.status(501).json({ error: 'Not implemented yet.' }));
+  api.get('/reconcile', (_req, res) => res.json(getReconcileOverview(db)));
+  api.post('/reconcile', (_req, res) => res.json(runReconciliation(db)));
+  api.post('/reconcile/confirm', (req, res, next) => {
+    try {
+      res.json(confirmManualReconciliation(db, req.body));
+    } catch (error) {
+      if (error instanceof ReconcileRequestError) {
+        return res.status(error.statusCode).json({ error: error.message });
+      }
+      return next(error);
+    }
+  });
 
   return api;
 }

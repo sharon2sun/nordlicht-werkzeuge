@@ -66,6 +66,8 @@ export interface SourceRef {
   row: number;
 }
 
+export type ReconcileStatus = 'pending' | 'success' | 'error';
+
 export interface UnmatchedTransaction {
   txId: string;
   bookingDate: string;
@@ -74,6 +76,8 @@ export interface UnmatchedTransaction {
   counterparty: string | null;
   iban: string | null;
   reference: string | null;
+  reconcileStatus: ReconcileStatus | null;
+  reconcileReason: string | null;
   source: SourceRef;
 }
 
@@ -85,12 +89,17 @@ export interface UnpaidInvoice {
   amountCents: number;
   currency: string;
   status: 'open' | 'corrected';
+  reconcileStatus: ReconcileStatus | null;
+  reconcileReason: string | null;
+  needsReview: boolean;
+  reviewReason: string | null;
   source: SourceRef;
 }
 
 /** Something a human must decide. */
 export interface ReviewItem {
   kind: 'invoice_conflict' | 'weak_match';
+  entity: 'invoice' | 'transaction';
   key: string;           // invoice number or transaction key
   reason: string;
   source: SourceRef;     // the record currently stored
@@ -100,10 +109,9 @@ export interface ReviewItem {
 export interface ReconcileOverview {
   summary: {
     bankTransactions: number;
+    invoices: number;
     matched: number;
     needsReview: number;
-    unmatchedTransactions: number;
-    unpaidInvoices: number;
   };
   reviewItems: ReviewItem[];
   unmatchedTransactions: UnmatchedTransaction[];

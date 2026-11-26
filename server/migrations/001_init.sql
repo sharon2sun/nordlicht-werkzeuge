@@ -118,7 +118,7 @@ CREATE TABLE reconciliations (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   tx_id         TEXT NOT NULL REFERENCES bank_transactions(tx_id),
   invoice_no    TEXT NOT NULL REFERENCES invoices(invoice_no),
-  method        TEXT NOT NULL CHECK (method IN ('reference','iban','heuristic')),
+  method        TEXT NOT NULL CHECK (method IN ('reference','iban','heuristic','manual')),
   status        TEXT NOT NULL CHECK (status IN ('matched','needs_review')),
   explanation   TEXT NOT NULL,             -- human-readable: why this match was made
   created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),

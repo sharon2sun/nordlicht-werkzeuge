@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
   ReconcileOverview,
-  ReviewItem,
   SourceRef,
   UnmatchedTransaction,
   UnpaidInvoice,
@@ -12,7 +11,10 @@ type Load =
   | { state: 'error'; message: string }
   | { state: 'ready'; data: ReconcileOverview };
 
-type Tab = 'review' | 'transactions' | 'invoices';
+type Tab = 'transactions' | 'invoices';
+type MatchAnchor =
+  | { kind: 'transaction'; transaction: UnmatchedTransaction }
+  | { kind: 'invoice'; invoice: UnpaidInvoice };
 
 const money = (cents: number, currency: string) =>
   new Intl.NumberFormat('de-DE', { style: 'currency', currency }).format(cents / 100);
@@ -22,6 +24,8 @@ const src = (s: SourceRef) => `${s.file}:${s.row}`;
 export default function Reconcile() {
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [tab, setTab] = useState<Tab | null>(null);
+  const [running, setRunning] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setLoad({ state: 'loading' });
@@ -32,6 +36,21 @@ export default function Reconcile() {
       setLoad({ state: 'ready', data: json as ReconcileOverview });
     } catch (e) {
       setLoad({ state: 'error', message: e instanceof Error ? e.message : String(e) });
+    }
+  }, []);
+
+  const runReconciliation = useCallback(async () => {
+    setRunning(true);
+    setRunError(null);
+    try {
+      const res = await fetch('/api/reconcile', { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? `Request failed (${res.status})`);
+      setLoad({ state: 'ready', data: json as ReconcileOverview });
+    } catch (e) {
+      setRunError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRunning(false);
     }
   }, []);
 
@@ -47,13 +66,29 @@ export default function Reconcile() {
             amount and date. Every match states its reason. Anything the engine cannot decide waits here for you.
           </p>
         </div>
-        <button
-          onClick={() => void refresh()}
-          className="shrink-0 rounded border border-line bg-white px-3 py-1.5 text-sm font-medium hover:border-ink"
-        >
-          Refresh
-        </button>
+        <div className="flex shrink-0 gap-2">
+          <button
+            onClick={() => void refresh()}
+            disabled={running}
+            className="rounded border border-line bg-white px-3 py-1.5 text-sm font-medium hover:border-ink disabled:opacity-50"
+          >
+            Refresh
+          </button>
+          <button
+            onClick={() => void runReconciliation()}
+            disabled={running || load.state === 'loading'}
+            className="rounded bg-aurora px-3 py-1.5 text-sm font-semibold text-white hover:bg-aurora-dark disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {running ? 'Running…' : 'Run Reconciliation'}
+          </button>
+        </div>
       </div>
+
+      {runError && (
+        <p role="alert" className="rounded bg-reject-tint px-4 py-3 text-sm text-reject">
+          Could not run reconciliation: {runError}
+        </p>
+      )}
 
       {load.state === 'loading' && <p className="text-sm text-muted" aria-live="polite">Loading…</p>}
 
@@ -64,48 +99,61 @@ export default function Reconcile() {
       )}
 
       {load.state === 'ready' && (
-        <Ready data={load.data} tab={tab ?? defaultTab(load.data)} setTab={setTab} />
+        <Ready
+          data={load.data}
+          tab={tab ?? defaultTab(load.data)}
+          setTab={setTab}
+          onOverviewChange={(data) => setLoad({ state: 'ready', data })}
+        />
       )}
     </section>
   );
 }
 
 const defaultTab = (d: ReconcileOverview): Tab =>
-  d.reviewItems.length > 0 ? 'review' : d.unmatchedTransactions.length > 0 ? 'transactions' : 'invoices';
+  d.unmatchedTransactions.length > 0 ? 'transactions' : 'invoices';
 
-function Ready({ data, tab, setTab }: { data: ReconcileOverview; tab: Tab; setTab: (t: Tab) => void }) {
+function Ready({
+  data,
+  tab,
+  setTab,
+  onOverviewChange,
+}: {
+  data: ReconcileOverview;
+  tab: Tab;
+  setTab: (t: Tab) => void;
+  onOverviewChange: (data: ReconcileOverview) => void;
+}) {
+  const [matchAnchor, setMatchAnchor] = useState<MatchAnchor | null>(null);
   const s = data.summary;
-  if (s.bankTransactions === 0) {
-    return (
-      <p className="rounded border border-line bg-white px-4 py-6 text-sm text-muted">
-        Nothing to reconcile yet. Import the invoice and bank files on the Import page first.
-      </p>
-    );
-  }
 
   const tabs: { id: Tab; label: string; count: number }[] = [
-    { id: 'review', label: 'Needs a decision', count: data.reviewItems.length },
     { id: 'transactions', label: 'Unmatched transactions', count: data.unmatchedTransactions.length },
     { id: 'invoices', label: 'Unpaid invoices', count: data.unpaidInvoices.length },
   ];
 
   return (
     <>
-      <dl className="grid grid-cols-2 gap-4 rounded border border-line bg-white px-4 py-4 text-sm sm:grid-cols-5">
-        <Stat label="Bank transactions" value={s.bankTransactions} />
+      <dl className="grid grid-cols-2 gap-4 rounded border border-line bg-white px-4 py-4 text-sm sm:grid-cols-4">
+        <Stat label="Total Bank transactions" value={s.bankTransactions} />
+        <Stat label="Total invoices" value={s.invoices} />
         <Stat label="Matched" value={s.matched} />
         <Stat label="Needs a decision" value={s.needsReview} tone={s.needsReview > 0 ? 'warn' : undefined} />
-        <Stat label="Unmatched" value={s.unmatchedTransactions} />
-        <Stat label="Unpaid invoices" value={s.unpaidInvoices} />
       </dl>
 
-      <div className="flex gap-2" role="group" aria-label="Lists">
+      {s.bankTransactions === 0 && (
+        <p className="rounded border border-line bg-white px-4 py-6 text-sm text-muted">
+          No bank transactions are available yet. Import the bank file to start reconciliation.
+        </p>
+      )}
+
+      <div className="grid w-full grid-cols-2 gap-2" role="group" aria-label="Lists">
         {tabs.map((t) => (
           <button
             key={t.id}
             onClick={() => setTab(t.id)}
             aria-pressed={tab === t.id}
-            className={`rounded border px-3 py-1.5 text-sm ${
+            className={`w-full rounded border px-3 py-2 text-sm ${
               tab === t.id ? 'border-aurora bg-aurora-tint font-medium text-aurora-dark' : 'border-line bg-white text-muted hover:border-ink hover:text-ink'
             }`}
           >
@@ -114,9 +162,27 @@ function Ready({ data, tab, setTab }: { data: ReconcileOverview; tab: Tab; setTa
         ))}
       </div>
 
-      {tab === 'review' && <ReviewTable items={data.reviewItems} />}
-      {tab === 'transactions' && <TransactionTable rows={data.unmatchedTransactions} />}
-      {tab === 'invoices' && <InvoiceTable rows={data.unpaidInvoices} />}
+      {tab === 'transactions' && (
+        <TransactionTable rows={data.unmatchedTransactions} onMatch={(transaction) => setMatchAnchor({ kind: 'transaction', transaction })} />
+      )}
+      {tab === 'invoices' && (
+        <InvoiceTable
+          rows={data.unpaidInvoices}
+          onMatch={(invoice) => setMatchAnchor({ kind: 'invoice', invoice })}
+        />
+      )}
+      {matchAnchor && (
+        <ManualMatchDialog
+          anchor={matchAnchor}
+          invoices={data.unpaidInvoices}
+          transactions={data.unmatchedTransactions}
+          onClose={() => setMatchAnchor(null)}
+          onConfirmed={(overview) => {
+            setMatchAnchor(null);
+            onOverviewChange(overview);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -147,38 +213,199 @@ function Table({ head, children }: { head: string[]; children: React.ReactNode }
   );
 }
 
-function ReviewTable({ items }: { items: ReviewItem[] }) {
-  if (items.length === 0) return <Empty>No open decisions. Every conflict was resolved by the ordering rules.</Empty>;
+function ManualMatchDialog({
+  anchor,
+  invoices,
+  transactions,
+  onClose,
+  onConfirmed,
+}: {
+  anchor: MatchAnchor;
+  invoices: UnpaidInvoice[];
+  transactions: UnmatchedTransaction[];
+  onClose: () => void;
+  onConfirmed: (data: ReconcileOverview) => void;
+}) {
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [explanation, setExplanation] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const isTransactionAnchor = anchor.kind === 'transaction';
+  const invoiceCandidates = invoices.filter((invoice) => !invoice.needsReview);
+  const candidates = isTransactionAnchor ? invoiceCandidates : transactions;
+  const selectedCount = selectedIds.size;
+
+  const toggleSelection = (id: string) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const confirm = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (selectedCount === 0) return;
+    const txIds = isTransactionAnchor ? [anchor.transaction.txId] : [...selectedIds];
+    const invoiceNos = isTransactionAnchor ? [...selectedIds] : [anchor.invoice.invoiceNo];
+    setConfirming(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/reconcile/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ txIds, invoiceNos, explanation }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? `Request failed (${res.status})`);
+      onConfirmed(json as ReconcileOverview);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const anchorText = isTransactionAnchor
+    ? `Transaction ${anchor.transaction.txId} · ${money(anchor.transaction.amountCents, anchor.transaction.currency)}`
+    : `Invoice ${anchor.invoice.invoiceNo} · ${money(anchor.invoice.amountCents, anchor.invoice.currency)}`;
+
   return (
-    <Table head={['Type', 'Key', 'Why it needs a decision', 'Stored record', 'Competing record']}>
-      {items.map((i) => (
-        <tr key={`${i.kind}-${i.key}-${src(i.source)}`} className="align-top">
-          <td className="px-4 py-2">
-            <span className="rounded bg-warn-tint px-1.5 py-0.5 text-xs font-medium text-warn">
-              {i.kind === 'invoice_conflict' ? 'Invoice conflict' : 'Weak match'}
-            </span>
-          </td>
-          <td className="px-4 py-2 font-mono text-xs">{i.key}</td>
-          <td className="px-4 py-2">{i.reason}</td>
-          <td className="px-4 py-2 font-mono text-xs">{src(i.source)}</td>
-          <td className="px-4 py-2 font-mono text-xs">{i.competing ? src(i.competing) : '—'}</td>
-        </tr>
-      ))}
-    </Table>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="manual-match-title"
+        onSubmit={(event) => void confirm(event)}
+        className="w-full max-w-2xl space-y-4 rounded border border-line bg-white p-5 shadow-xl"
+      >
+        <div>
+          <h2 id="manual-match-title" className="text-lg font-semibold">Confirm manual match</h2>
+          <p className="mt-1 text-sm text-muted">{anchorText}</p>
+          <p className="mt-1 text-sm text-muted">
+            Select {isTransactionAnchor ? 'one or more invoices' : 'one or more bank transactions'} to match.
+          </p>
+        </div>
+        <div className="max-h-64 overflow-auto rounded border border-line">
+          {candidates.length === 0 ? (
+            <p className="px-4 py-5 text-sm text-muted">
+              No {isTransactionAnchor ? 'unpaid invoices' : 'unmatched transactions'} are available.
+            </p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {isTransactionAnchor
+                ? (candidates as UnpaidInvoice[]).map((invoice) => (
+                    <li key={invoice.invoiceNo}>
+                      <label className="flex cursor-pointer items-start gap-3 px-4 py-3 text-sm hover:bg-surface">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(invoice.invoiceNo)}
+                          onChange={() => toggleSelection(invoice.invoiceNo)}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="font-mono">{invoice.invoiceNo}</span>
+                          <span className="ml-3 text-muted">{invoice.partnerNo}</span>
+                          <span className="float-right num">{money(invoice.amountCents, invoice.currency)}</span>
+                          <span className="mt-1 block text-xs text-muted">
+                            Invoice date {invoice.invoiceDate} · due {invoice.dueDate ?? '—'}
+                          </span>
+                        </span>
+                      </label>
+                    </li>
+                  ))
+                : (candidates as UnmatchedTransaction[]).map((transaction) => (
+                    <li key={transaction.txId}>
+                      <label className="flex cursor-pointer items-start gap-3 px-4 py-3 text-sm hover:bg-surface">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(transaction.txId)}
+                          onChange={() => toggleSelection(transaction.txId)}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="font-mono">{transaction.txId}</span>
+                          <span className="ml-3 num">{money(transaction.amountCents, transaction.currency)}</span>
+                          <span className="mt-1 block text-xs text-muted">
+                            {transaction.bookingDate} · {transaction.counterparty ?? 'No counterparty'}
+                          </span>
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+            </ul>
+          )}
+        </div>
+        <label className="block text-sm font-medium">
+          Explanation
+          <textarea
+            autoFocus
+            required
+            maxLength={2000}
+            rows={3}
+            value={explanation}
+            onChange={(event) => setExplanation(event.target.value)}
+            className="mt-1 block w-full rounded border border-line px-3 py-2 font-normal"
+            placeholder="Explain why these records belong together."
+          />
+        </label>
+        {error && <p role="alert" className="rounded bg-reject-tint px-3 py-2 text-sm text-reject">{error}</p>}
+        <div className="flex justify-between gap-2">
+          <p className="self-center text-xs text-muted">{selectedCount} record(s) selected</p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={confirming}
+              className="rounded border border-line px-3 py-1.5 text-sm hover:border-ink disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={selectedCount === 0 || !explanation.trim() || confirming}
+              className="rounded bg-aurora px-3 py-1.5 text-sm font-semibold text-white hover:bg-aurora-dark disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {confirming ? 'Confirming…' : 'Confirm match'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
   );
 }
 
-function TransactionTable({ rows }: { rows: UnmatchedTransaction[] }) {
+function TransactionTable({
+  rows,
+  onMatch,
+}: {
+  rows: UnmatchedTransaction[];
+  onMatch: (transaction: UnmatchedTransaction) => void;
+}) {
   if (rows.length === 0) return <Empty>Every bank transaction has a match.</Empty>;
   return (
-    <Table head={['Date', 'Amount', 'Counterparty', 'IBAN', 'Reference', 'Source']}>
+    <Table head={['Action', 'Date', 'Amount', 'Counterparty', 'IBAN', 'Reference', 'Status / note', 'Source']}>
       {rows.map((t) => (
         <tr key={t.txId} className="align-top">
+          <td className="w-12 px-2 py-2">
+            <button
+              type="button"
+              onClick={() => onMatch(t)}
+              aria-label={`Match invoices for ${t.txId}`}
+              title="Match invoices"
+              className="rounded border border-aurora p-2 text-aurora-dark hover:bg-aurora-tint"
+            >
+              <MatchIcon />
+            </button>
+          </td>
           <td className="num px-4 py-2">{t.bookingDate}</td>
           <td className="num whitespace-nowrap px-4 py-2 text-right">{money(t.amountCents, t.currency)}</td>
           <td className="px-4 py-2">{t.counterparty ?? <span className="text-muted">(empty)</span>}</td>
           <td className="px-4 py-2 font-mono text-xs">{t.iban ?? <span className="text-muted">(empty)</span>}</td>
           <td className="px-4 py-2">{t.reference ?? <span className="text-muted">(empty)</span>}</td>
+          <td className="px-4 py-2">
+            <span className="font-medium">{t.reconcileStatus ?? 'not run'}</span>
+            {t.reconcileReason && <p className="mt-1 max-w-xs text-xs text-muted">{t.reconcileReason}</p>}
+          </td>
           <td className="px-4 py-2 font-mono text-xs">{src(t.source)}</td>
         </tr>
       ))}
@@ -186,21 +413,58 @@ function TransactionTable({ rows }: { rows: UnmatchedTransaction[] }) {
   );
 }
 
-function InvoiceTable({ rows }: { rows: UnpaidInvoice[] }) {
+function InvoiceTable({
+  rows,
+  onMatch,
+}: {
+  rows: UnpaidInvoice[];
+  onMatch: (invoice: UnpaidInvoice) => void;
+}) {
   if (rows.length === 0) return <Empty>No unpaid invoices.</Empty>;
   return (
-    <Table head={['Invoice', 'Partner', 'Invoice date', 'Due', 'Amount', 'Status', 'Source']}>
+    <Table head={['Action', 'Invoice', 'Partner', 'Invoice date', 'Due', 'Amount', 'Status', 'Reconciliation', 'Source']}>
       {rows.map((v) => (
         <tr key={v.invoiceNo} className="align-top">
+          <td className="w-12 px-2 py-2">
+            <button
+              type="button"
+              onClick={() => onMatch(v)}
+              aria-label={`Match transactions for ${v.invoiceNo}`}
+              title="Match transactions"
+              disabled={v.needsReview}
+              className="rounded border border-aurora p-2 text-aurora-dark hover:bg-aurora-tint disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <MatchIcon />
+            </button>
+          </td>
           <td className="px-4 py-2 font-mono text-xs">{v.invoiceNo}</td>
           <td className="px-4 py-2 font-mono text-xs">{v.partnerNo ?? '—'}</td>
           <td className="num px-4 py-2">{v.invoiceDate}</td>
           <td className="num px-4 py-2">{v.dueDate ?? '—'}</td>
           <td className="num whitespace-nowrap px-4 py-2 text-right">{money(v.amountCents, v.currency)}</td>
           <td className="px-4 py-2">{v.status}</td>
+          <td className="px-4 py-2">
+            {v.needsReview && (
+              <>
+                <span className="font-medium text-warn">invoice conflict</span>
+                {v.reviewReason && <p className="mt-1 max-w-xs text-xs text-muted">{v.reviewReason}</p>}
+              </>
+            )}
+            <span className="font-medium">{v.reconcileStatus ?? 'not run'}</span>
+            {v.reconcileReason && <p className="mt-1 max-w-xs text-xs text-muted">{v.reconcileReason}</p>}
+          </td>
           <td className="px-4 py-2 font-mono text-xs">{src(v.source)}</td>
         </tr>
       ))}
     </Table>
+  );
+}
+
+function MatchIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="M14 11a5 5 0 0 0-7.07 0l-3 3A5 5 0 0 0 11 21.07l1.71-1.71" />
+    </svg>
   );
 }
