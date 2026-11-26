@@ -33,9 +33,9 @@ A: Nothing silently fails. Every rejected row is logged with its filename, line 
 
 A: The engine computes a SHA-256 hash of every uploaded file. If the hash matches a previous import, the system performs an idempotent upsert: existing records are updated in place, and no new rows are created. For incremental delta files, updated invoices (e.g., status changed from *open* to *corrected*) are cleanly overwritten.
 
-**Q: Can we trace a database record back to the original source?**
+**Q: Is the original source recorded for imported data?**
 
-A: Yes. Every record in the database stores `source_file` and `source_line` columns. The Trace page in the UI lets any user click through from a reconciled transaction to the original CSV row that produced it.
+A: Yes. Every imported record stores its source filename and row number for audit purposes. Reconciliation lists show this provenance alongside invoices and bank transactions.
 
 **Q: Is our financial data sent to any external API or cloud service?**
 

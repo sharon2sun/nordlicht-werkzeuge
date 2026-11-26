@@ -1,12 +1,10 @@
 import { useState } from 'react';
 import Import from './pages/Import';
 import Reconcile from './pages/Reconcile';
-// import Trace from './pages/Trace';
 
 const TABS = [
   { id: 'import', label: 'Import' },
   { id: 'reconcile', label: 'Reconciliation' },
-  { id: 'trace', label: 'Trace' },
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
@@ -36,7 +34,6 @@ export default function App() {
       <main className="mx-auto max-w-5xl px-6 py-8">
         {tab === 'import' && <Import />}
         {tab === 'reconcile' && <Reconcile />}
-        {/* {tab === 'trace' && <Trace />} */}
       </main>
     </div>
   );
