@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Database 
+data/*.db
+
+# Environment
+.env
+.env.local
+
+# Build output
+dist/
+client/dist/
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/settings.json
+.vscode/launch.json
+.idea/
+
+# Logs
+*.log
+npm-debug.log*
+
+# TypeScript cache
+*.tsbuildinfo
