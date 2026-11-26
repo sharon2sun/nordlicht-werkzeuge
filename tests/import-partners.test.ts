@@ -81,4 +81,22 @@ describe('partners import', () => {
       source_file: 'partners-update.csv',
     });
   });
+
+  it('stores Windows-1252 partner names as correct Unicode text', () => {
+    openTestDb();
+    const csv =
+      `${header}\n` +
+      'K00003,Müller GmbH,customer,DE,DE123456789,,,,München,\n';
+    const result = importFile(
+      db,
+      { fileName: 'partners-legacy.csv', buffer: Buffer.from(csv, 'latin1') },
+      'partners',
+    );
+
+    expect(result.inserted).toBe(1);
+    expect(db.prepare('SELECT name, city FROM partners WHERE partner_no = ?').get('K00003')).toEqual({
+      name: 'Müller GmbH',
+      city: 'München',
+    });
+  });
 });
