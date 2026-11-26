@@ -67,6 +67,23 @@ export interface SourceRef {
 }
 
 export type ReconcileStatus = 'pending' | 'success' | 'error';
+export type ReconciliationMethod = 'reference' | 'iban' | 'heuristic' | 'manual';
+
+export interface MatchedReconciliation {
+  id: number;
+  txId: string;
+  bookingDate: string;
+  transactionAmountCents: number;
+  transactionCurrency: string;
+  counterparty: string | null;
+  invoiceNo: string;
+  invoiceDate: string;
+  invoiceAmountCents: number;
+  invoiceCurrency: string;
+  method: ReconciliationMethod;
+  explanation: string;
+  createdAt: string;
+}
 
 export interface UnmatchedTransaction {
   txId: string;
@@ -111,6 +128,7 @@ export interface ReconcileOverview {
     bankTransactions: number;
     invoices: number;
     matched: number;
+    matchedReconciliations: number;
     needsReview: number;
   };
   reviewItems: ReviewItem[];

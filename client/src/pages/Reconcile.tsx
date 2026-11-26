@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
+  MatchedReconciliation,
   ReconcileOverview,
   SourceRef,
   UnmatchedTransaction,
@@ -11,7 +12,7 @@ type Load =
   | { state: 'error'; message: string }
   | { state: 'ready'; data: ReconcileOverview };
 
-type Tab = 'transactions' | 'invoices';
+type Tab = 'transactions' | 'invoices' | 'matched';
 type MatchAnchor =
   | { kind: 'transaction'; transaction: UnmatchedTransaction }
   | { kind: 'invoice'; invoice: UnpaidInvoice };
@@ -60,7 +61,7 @@ export default function Reconcile() {
     <section className="space-y-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">Reconciliation</h1>
+          <h1 className="text-xl font-semibold">Reconcile</h1>
           <p className="mt-1 max-w-prose text-muted">
             Bank transactions are matched to invoices by invoice number in the reference, then by IBAN, then by
             amount and date. Every match states its reason. Anything the engine cannot decide waits here for you.
@@ -130,6 +131,7 @@ function Ready({
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: 'transactions', label: 'Unmatched transactions', count: data.unmatchedTransactions.length },
     { id: 'invoices', label: 'Unpaid invoices', count: data.unpaidInvoices.length },
+    { id: 'matched', label: 'Matched', count: data.summary.matchedReconciliations },
   ];
 
   return (
@@ -147,7 +149,7 @@ function Ready({
         </p>
       )}
 
-      <div className="grid w-full grid-cols-2 gap-2" role="group" aria-label="Lists">
+      <div className="grid w-full grid-cols-3 gap-2" role="group" aria-label="Reconciliation lists">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -171,6 +173,7 @@ function Ready({
           onMatch={(invoice) => setMatchAnchor({ kind: 'invoice', invoice })}
         />
       )}
+      {tab === 'matched' && <MatchedTab />}
       {matchAnchor && (
         <ManualMatchDialog
           anchor={matchAnchor}
@@ -198,6 +201,56 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: 'wa
 
 function Empty({ children }: { children: React.ReactNode }) {
   return <p className="rounded border border-line bg-white px-4 py-6 text-sm text-muted">{children}</p>;
+}
+
+type MatchedLoad =
+  | { state: 'loading' }
+  | { state: 'error'; message: string }
+  | { state: 'ready'; rows: MatchedReconciliation[] };
+
+function MatchedTab() {
+  const [load, setLoad] = useState<MatchedLoad>({ state: 'loading' });
+
+  useEffect(() => {
+    let active = true;
+    const fetchMatches = async () => {
+      try {
+        const res = await fetch('/api/reconcile/matched');
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error ?? `Request failed (${res.status})`);
+        if (active) setLoad({ state: 'ready', rows: json.matches as MatchedReconciliation[] });
+      } catch (e) {
+        if (active) setLoad({ state: 'error', message: e instanceof Error ? e.message : String(e) });
+      }
+    };
+    void fetchMatches();
+    return () => { active = false; };
+  }, []);
+
+  if (load.state === 'loading') return <p className="text-sm text-muted" aria-live="polite">Loading matched reconciliations…</p>;
+  if (load.state === 'error') {
+    return <p role="alert" className="rounded bg-reject-tint px-4 py-3 text-sm text-reject">Could not load matches: {load.message}</p>;
+  }
+  if (load.rows.length === 0) return <Empty>No matched reconciliations yet.</Empty>;
+
+  return (
+    <Table head={['Transaction', 'Booking date', 'Transaction amount', 'Counterparty', 'Invoice', 'Invoice date', 'Invoice amount', 'Method', 'Explanation', 'Matched at']}>
+      {load.rows.map((match) => (
+        <tr key={match.id} className="align-top">
+          <td className="px-4 py-2 font-mono text-xs">{match.txId}</td>
+          <td className="num whitespace-nowrap px-4 py-2">{match.bookingDate}</td>
+          <td className="num whitespace-nowrap px-4 py-2 text-right">{money(match.transactionAmountCents, match.transactionCurrency)}</td>
+          <td className="px-4 py-2">{match.counterparty ?? <span className="text-muted">(empty)</span>}</td>
+          <td className="px-4 py-2 font-mono text-xs">{match.invoiceNo}</td>
+          <td className="num whitespace-nowrap px-4 py-2">{match.invoiceDate}</td>
+          <td className="num whitespace-nowrap px-4 py-2 text-right">{money(match.invoiceAmountCents, match.invoiceCurrency)}</td>
+          <td className="px-4 py-2">{match.method}</td>
+          <td className="min-w-64 px-4 py-2">{match.explanation}</td>
+          <td className="num whitespace-nowrap px-4 py-2">{match.createdAt}</td>
+        </tr>
+      ))}
+    </Table>
+  );
 }
 
 function Table({ head, children }: { head: string[]; children: React.ReactNode }) {

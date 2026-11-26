@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3';
 import { importFile } from './services/import';
 import {
   confirmManualReconciliation,
+  getMatchedReconciliations,
   getReconcileOverview,
   ReconcileRequestError,
   runReconciliation,
@@ -52,6 +53,7 @@ export function createRouter(db: Database.Database): Router {
   });
 
   api.get('/reconcile', (_req, res) => res.json(getReconcileOverview(db)));
+  api.get('/reconcile/matched', (_req, res) => res.json({ matches: getMatchedReconciliations(db) }));
   api.post('/reconcile', (_req, res) => res.json(runReconciliation(db)));
   api.post('/reconcile/confirm', (req, res, next) => {
     try {

@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import type {
   ReconcileOverview,
   ReconcileStatus,
+  MatchedReconciliation,
   ReviewItem,
   UnmatchedTransaction,
   UnpaidInvoice,
@@ -39,11 +40,29 @@ interface CandidateWithEur extends TransactionCandidate {
 
 const source = (file: string, row: number) => ({ file, row });
 
+export function getMatchedReconciliations(db: Database.Database): MatchedReconciliation[] {
+  return db.prepare(
+    `SELECT r.id, r.tx_id AS txId, tx.booking_date AS bookingDate,
+            tx.amount_cents AS transactionAmountCents, tx.currency AS transactionCurrency,
+            tx.counterparty_name AS counterparty, r.invoice_no AS invoiceNo,
+            i.invoice_date AS invoiceDate, i.gross_cents AS invoiceAmountCents,
+            i.currency AS invoiceCurrency, r.method, r.explanation, r.created_at AS createdAt
+     FROM reconciliations r
+     JOIN bank_transactions tx ON tx.tx_id=r.tx_id
+     JOIN invoices i ON i.invoice_no=r.invoice_no
+     WHERE r.status='matched'
+     ORDER BY r.created_at DESC, r.id DESC`,
+  ).all() as MatchedReconciliation[];
+}
+
 export function getReconcileOverview(db: Database.Database): ReconcileOverview {
   const bankTransactions = (db.prepare('SELECT COUNT(*) AS count FROM bank_transactions').get() as { count: number }).count;
   const invoiceCount = (db.prepare('SELECT COUNT(*) AS count FROM invoices').get() as { count: number }).count;
   const matched = Number(
     (db.prepare(`SELECT COUNT(DISTINCT tx_id) AS count FROM reconciliations WHERE status='matched'`).get() as { count: number }).count,
+  );
+  const matchedReconciliations = Number(
+    (db.prepare(`SELECT COUNT(*) AS count FROM reconciliations WHERE status='matched'`).get() as { count: number }).count,
   );
 
   const reviewItems: ReviewItem[] = [];
@@ -138,6 +157,7 @@ export function getReconcileOverview(db: Database.Database): ReconcileOverview {
     bankTransactions,
     invoices: invoiceCount,
     matched,
+    matchedReconciliations,
     needsReview: reviewItems.length,
   };
 

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runMigrations } from '../server/scripts/migrate';
 import {
   confirmManualReconciliation,
+  getMatchedReconciliations,
   getReconcileOverview,
   ReconcileRequestError,
   runReconciliation,
@@ -166,6 +167,20 @@ describe('reconciliation', () => {
     expect(db.prepare('SELECT reconcile_status FROM invoices ORDER BY invoice_no').all()).toEqual([
       { reconcile_status: 'success' },
       { reconcile_status: 'success' },
+    ]);
+    expect(getMatchedReconciliations(db)).toMatchObject([
+      {
+        txId: 'TX-5',
+        invoiceNo: 'INV-6',
+        method: 'manual',
+        explanation: 'Payment covers both invoice balances.',
+      },
+      {
+        txId: 'TX-5',
+        invoiceNo: 'INV-5',
+        method: 'manual',
+        explanation: 'Payment covers both invoice balances.',
+      },
     ]);
     expect(overview.summary).toMatchObject({
       invoices: 2,

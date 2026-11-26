@@ -66,7 +66,7 @@ client/
   src/
     pages/
       Import.tsx           File upload and import results
-      Reconcile.tsx        Unmatched items and reconciliation
+      Reconcile.tsx        Unmatched transactions, unpaid invoices, and matched reconciliation lists
     components/            Table, Badge, Card (shadcn-style)
     main.tsx
 
@@ -77,10 +77,12 @@ data/                      SQLite database (gitignored, created on first run)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | /api/import/:type | Upload and import a file (types: partners, invoices, delta, bank, accounts, fx) |
-| GET | /api/import/runs | List all import runs with counts |
-| GET | /api/reconcile/unmatched | Bank transactions with no invoice match |
-| GET | /api/reconcile/unpaid | Invoices not yet paid or reconciled |
+| POST | /api/import | Upload and import files |
+| GET | /api/import-runs | List import runs with counts |
+| GET | /api/reconcile | Reconciliation overview |
+| POST | /api/reconcile | Run eligible reconciliation matches |
+| POST | /api/reconcile/confirm | Confirm a manual match |
+| GET | /api/reconcile/matched | List confirmed invoice-to-transaction matches |
 
 ## Evaluation Criteria Mapping
 
