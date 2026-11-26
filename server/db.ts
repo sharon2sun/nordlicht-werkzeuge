@@ -9,7 +9,7 @@ export const DB_PATH = process.env.AGENTF_DB ?? path.resolve(process.cwd(), 'dat
 export function openDb(dbPath: string = DB_PATH): Database.Database {
   if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
-  db.pragma('journal_mode = WAL');
+  db.pragma('journal_mode = DELETE'); // single-file database: no -wal / -shm side files
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   return db;

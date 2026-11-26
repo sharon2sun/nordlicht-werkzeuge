@@ -173,7 +173,7 @@ function TransactionTable({ rows }: { rows: UnmatchedTransaction[] }) {
   return (
     <Table head={['Date', 'Amount', 'Counterparty', 'IBAN', 'Reference', 'Source']}>
       {rows.map((t) => (
-        <tr key={t.txKey} className="align-top">
+        <tr key={t.txId} className="align-top">
           <td className="num px-4 py-2">{t.bookingDate}</td>
           <td className="num whitespace-nowrap px-4 py-2 text-right">{money(t.amountCents, t.currency)}</td>
           <td className="px-4 py-2">{t.counterparty ?? <span className="text-muted">(empty)</span>}</td>
@@ -189,12 +189,12 @@ function TransactionTable({ rows }: { rows: UnmatchedTransaction[] }) {
 function InvoiceTable({ rows }: { rows: UnpaidInvoice[] }) {
   if (rows.length === 0) return <Empty>No unpaid invoices.</Empty>;
   return (
-    <Table head={['Invoice', 'Partner', 'Issued', 'Due', 'Amount', 'Status', 'Source']}>
+    <Table head={['Invoice', 'Partner', 'Invoice date', 'Due', 'Amount', 'Status', 'Source']}>
       {rows.map((v) => (
         <tr key={v.invoiceNo} className="align-top">
           <td className="px-4 py-2 font-mono text-xs">{v.invoiceNo}</td>
           <td className="px-4 py-2 font-mono text-xs">{v.partnerNo ?? '—'}</td>
-          <td className="num px-4 py-2">{v.issueDate}</td>
+          <td className="num px-4 py-2">{v.invoiceDate}</td>
           <td className="num px-4 py-2">{v.dueDate ?? '—'}</td>
           <td className="num whitespace-nowrap px-4 py-2 text-right">{money(v.amountCents, v.currency)}</td>
           <td className="px-4 py-2">{v.status}</td>

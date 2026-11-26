@@ -6,8 +6,11 @@
 --  * Money is stored as INTEGER cents. Parsers convert German formats
 --    ("8.269,69") to canonical numbers BEFORE anything reaches the database.
 --  * Dates are stored as ISO-8601 TEXT (YYYY-MM-DD).
+--  * Column names are English; the German source headers are mapped in the parsers.
 --  * Natural keys (partner_no, invoice_no, ...) make re-imports idempotent via
 --    INSERT ... ON CONFLICT DO UPDATE (see decision log: upsert vs REPLACE).
+--  * Import steps may run in any order, so cross-table references (invoice -> partner)
+--    are checked by the engine, not enforced by foreign keys.
 
 -- 1. import_runs: one row per file import attempt (audit trail + dedupe) -----
 CREATE TABLE import_runs (
@@ -20,28 +23,36 @@ CREATE TABLE import_runs (
   inserted_rows INTEGER NOT NULL DEFAULT 0,
   updated_rows  INTEGER NOT NULL DEFAULT 0,
   rejected_rows INTEGER NOT NULL DEFAULT 0,
-  errors_json   TEXT    NOT NULL DEFAULT '[]',  -- [{file,row,field,message,rawValue}]
+  errors_json   TEXT    NOT NULL DEFAULT '[]',  -- [{severity,file,row,field,message,rawValue}]
   message       TEXT,
   created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
-CREATE INDEX idx_import_runs_hash ON import_runs(file_sha256, status);
+CREATE INDEX idx_import_runs_hash ON import_runs(file_sha256, kind, status);
 
 -- 2. partners: customers (K...) and suppliers (L...) ------------------------
+-- Source header: partner_no | name | type | country | vat_id | iban | email | contact_person | city | created
 CREATE TABLE partners (
-  partner_no    TEXT PRIMARY KEY,
-  partner_type  TEXT NOT NULL CHECK (partner_type IN ('customer','supplier')),
-  name          TEXT NOT NULL,
-  vat_id        TEXT,                      -- NULL when missing or invalid
-  vat_id_raw    TEXT,                      -- original value, kept for review
-  vat_status    TEXT NOT NULL DEFAULT 'missing' CHECK (vat_status IN ('valid','invalid','missing')),
-  city          TEXT,                      -- NULL when empty in source
-  country       TEXT,
-  import_run_id INTEGER NOT NULL REFERENCES import_runs(id),
-  source_file   TEXT    NOT NULL,
-  source_row    INTEGER NOT NULL
+  partner_no      TEXT PRIMARY KEY,
+  partner_type    TEXT NOT NULL CHECK (partner_type IN ('customer','supplier')), -- derived from K/L prefix
+  type_raw        TEXT,                    -- "type" column as exported, kept for review
+  name            TEXT NOT NULL,
+  country         TEXT,
+  vat_id          TEXT,                    -- NULL when missing or invalid
+  vat_id_raw      TEXT,                    -- original value, kept for review
+  vat_status      TEXT NOT NULL DEFAULT 'missing' CHECK (vat_status IN ('valid','invalid','missing')),
+  iban            TEXT,                    -- normalised (no spaces); used by the reconciliation IBAN match
+  email           TEXT,
+  contact_person  TEXT,
+  city            TEXT,                    -- NULL when empty in source
+  created_date    TEXT,                    -- ISO-8601
+  import_run_id   INTEGER NOT NULL REFERENCES import_runs(id),
+  source_file     TEXT    NOT NULL,
+  source_row      INTEGER NOT NULL
 );
+CREATE INDEX idx_partners_iban ON partners(iban);
 
 -- 3. accounts: SKR04 subset --------------------------------------------------
+-- Source header: account | name | type
 CREATE TABLE accounts (
   account_no    TEXT PRIMARY KEY,          -- text keeps leading zeros
   name          TEXT NOT NULL,
@@ -52,15 +63,19 @@ CREATE TABLE accounts (
 );
 
 -- 4. invoices: invoices + credit notes (Gutschrift) --------------------------
+-- Source header: Rechnungsnr | Partnernr | Datum | Faellig | Waehrung | Netto | USt-Satz | USt | Brutto | Art | Beschreibung | Status
 CREATE TABLE invoices (
-  invoice_no    TEXT PRIMARY KEY,          -- idempotency key (delta overwrites by this)
-  partner_no    TEXT REFERENCES partners(partner_no),
-  doc_type      TEXT NOT NULL CHECK (doc_type IN ('invoice','credit_note')),
-  issue_date    TEXT NOT NULL,
-  due_date      TEXT,
-  currency      TEXT NOT NULL DEFAULT 'EUR',
-  amount_cents  INTEGER NOT NULL,          -- negative for credit notes
-  account_no    TEXT REFERENCES accounts(account_no),
+  invoice_no    TEXT PRIMARY KEY,          -- Rechnungsnr; idempotency key (delta overwrites by this)
+  partner_no    TEXT NOT NULL,             -- Partnernr; no FK, see conventions
+  doc_type      TEXT NOT NULL CHECK (doc_type IN ('invoice','credit_note')),  -- Art: Rechnung / Gutschrift
+  invoice_date  TEXT NOT NULL,             -- Datum
+  due_date      TEXT,                      -- Faellig
+  currency      TEXT NOT NULL,             -- Waehrung
+  net_cents     INTEGER NOT NULL,          -- Netto; negative for credit notes
+  vat_rate      REAL,                      -- USt-Satz, in percent (e.g. 19)
+  vat_cents     INTEGER NOT NULL,          -- USt
+  gross_cents   INTEGER NOT NULL,          -- Brutto; the amount used for reconciliation
+  description   TEXT,                      -- Beschreibung
   status        TEXT NOT NULL CHECK (status IN ('open','corrected')),
   revision      INTEGER NOT NULL DEFAULT 1, -- +1 each time a newer record overwrites the row
   -- Upload order is not trusted (see decision log). Two 'corrected' records with the same
@@ -74,42 +89,44 @@ CREATE TABLE invoices (
 CREATE INDEX idx_invoices_partner ON invoices(partner_no);
 
 -- 5. bank_transactions -------------------------------------------------------
+-- Source keys: id, booking_date, value_date, amount, currency, counterparty_name, counterparty_iban, reference
 CREATE TABLE bank_transactions (
-  tx_key        TEXT PRIMARY KEY,          -- source id if present, else stable hash of fields
-  booking_date  TEXT NOT NULL,
-  amount_cents  INTEGER NOT NULL,
-  currency      TEXT NOT NULL,             -- EUR | USD
-  amount_eur_cents INTEGER,                -- filled by services/fx.ts (NULL if no rate)
-  fx_rate       REAL,                      -- rate used, kept for audit
-  counterparty  TEXT,
-  iban          TEXT,                      -- NULL when empty in source
-  reference     TEXT,                      -- free text, may contain several invoice numbers
-  import_run_id INTEGER NOT NULL REFERENCES import_runs(id),
-  source_file   TEXT    NOT NULL,
-  source_row    INTEGER NOT NULL           -- array index + 1 for the JSON source
+  tx_id             TEXT PRIMARY KEY,      -- "id" from the source, e.g. TX000410
+  booking_date      TEXT NOT NULL,
+  value_date        TEXT,
+  amount_cents      INTEGER NOT NULL,      -- in the transaction currency, signed
+  currency          TEXT NOT NULL,         -- EUR | USD
+  amount_eur_cents  INTEGER,               -- filled by services/fx.ts (NULL if no rate)
+  fx_rate           REAL,                  -- USD per 1 EUR used for the conversion, kept for audit
+  counterparty_name TEXT,
+  counterparty_iban TEXT,                  -- NULL when empty in source
+  reference         TEXT,                  -- free text, may contain several invoice numbers
+  import_run_id     INTEGER NOT NULL REFERENCES import_runs(id),
+  source_file       TEXT    NOT NULL,
+  source_row        INTEGER NOT NULL       -- array index + 1 for the JSON source
 );
-CREATE INDEX idx_bank_iban ON bank_transactions(iban);
+CREATE INDEX idx_bank_iban ON bank_transactions(counterparty_iban);
 
 -- 6. reconciliations: bank transaction <-> invoice links (n:m) ---------------
 CREATE TABLE reconciliations (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  tx_key        TEXT NOT NULL REFERENCES bank_transactions(tx_key),
+  tx_id         TEXT NOT NULL REFERENCES bank_transactions(tx_id),
   invoice_no    TEXT NOT NULL REFERENCES invoices(invoice_no),
   method        TEXT NOT NULL CHECK (method IN ('reference','iban','heuristic')),
   status        TEXT NOT NULL CHECK (status IN ('matched','needs_review')),
   explanation   TEXT NOT NULL,             -- human-readable: why this match was made
   created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  UNIQUE (tx_key, invoice_no)
+  UNIQUE (tx_id, invoice_no)
 );
 
--- 7. fx_rates: USD -> EUR daily rates ---------------------------------------
+-- 7. fx_rates: daily USD reference rates, quoted as USD per 1 EUR -----------
+-- Source header: date | currency | rate
 CREATE TABLE fx_rates (
-  rate_date      TEXT NOT NULL,
-  base_currency  TEXT NOT NULL DEFAULT 'USD',
-  quote_currency TEXT NOT NULL DEFAULT 'EUR',
-  rate           REAL NOT NULL,
-  import_run_id  INTEGER NOT NULL REFERENCES import_runs(id),
-  source_file    TEXT    NOT NULL,
-  source_row     INTEGER NOT NULL,
-  PRIMARY KEY (rate_date, base_currency, quote_currency)
+  rate_date     TEXT NOT NULL,
+  currency      TEXT NOT NULL,             -- e.g. USD
+  rate          REAL NOT NULL,             -- USD per 1 EUR. EUR amount = USD amount / rate
+  import_run_id INTEGER NOT NULL REFERENCES import_runs(id),
+  source_file   TEXT    NOT NULL,
+  source_row    INTEGER NOT NULL,
+  PRIMARY KEY (rate_date, currency)
 );

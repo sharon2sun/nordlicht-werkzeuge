@@ -67,7 +67,7 @@ export interface SourceRef {
 }
 
 export interface UnmatchedTransaction {
-  txKey: string;
+  txId: string;
   bookingDate: string;
   amountCents: number;
   currency: string;
@@ -80,7 +80,7 @@ export interface UnmatchedTransaction {
 export interface UnpaidInvoice {
   invoiceNo: string;
   partnerNo: string | null;
-  issueDate: string;
+  invoiceDate: string;
   dueDate: string | null;
   amountCents: number;
   currency: string;

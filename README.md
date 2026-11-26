@@ -14,10 +14,10 @@
 
 ## Quick Start
 
-Requirements: Node.js 18+ only. No database to install. No Docker.
+Requirements: Node.js 22+. No database to install. No Docker.
 
 ```bash
-git clone https://github.com/YOURNAME/nordlicht-werkzeuge.git
+git clone git@github.com:sharon2sun/nordlicht-werkzeuge.git
 cd nordlicht-werkzeuge
 npm install
 cp .env.example .env

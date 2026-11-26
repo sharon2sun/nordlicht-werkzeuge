@@ -1,4 +1,4 @@
-## DL-001: Data Ingestion Model — UI Upload vs Direct Filesystem Import
+## DECISION-001: Data Ingestion Model — UI Upload vs Direct Filesystem Import
 
 **Decision:** Users upload files through a web UI. Reconciliation results render interactively in the browser. The `export/` directory stays in the repo as a reference only; the app never auto-loads from it.
 
@@ -8,7 +8,7 @@
 
 ---
 
-## DL-002: Database — SQLite vs PostgreSQL
+## DECISION-002: Database — SQLite vs PostgreSQL
 
 **Decision:** SQLite via `better-sqlite3`. Database file created automatically on first run. No external service, no installation, no configuration.
 
@@ -19,7 +19,7 @@
 
 ---
 
-## DL-003: Import Order Independence — Handling Invoice Out-of-Order Uploads and Status Conflicts
+## DECISION-003: Import Order Independence — Handling Invoice Out-of-Order Uploads and Status Conflicts
 
 **Decision:** Invoice file upload order is not trusted. The import engine treats each file as an independent snapshot, not a chronological stream. When an older-status record (e.g., `open`) arrives after a newer-status record (e.g., `corrected`) for the same invoice number, the `open` record is rejected. When two `corrected` records arrive for the same invoice number, the engine compares the invoice date: if dates differ, the later record wins and overwrites the earlier record; if dates match, the record is flagged for manual review. When an `open` record arrives for an invoice number that already holds an open record, the new record overwrites the stored one. When two `corrected` records have the same invoice date and every field is identical, the engine silently does nothing: no update, no review flag.
 

@@ -1,46 +1,52 @@
 import { IMPORT_STEPS, stepOf, type FileKind, type RowError } from '../types';
+import { detectDelimiter, normalizeHeader } from './csv-de';
 
 /**
  * Content-based file check. Looks only at the CSV header line or the JSON keys,
  * never at the file name. A file is accepted for an entity only if every required
- * column is present (under any accepted alias).
+ * column is present. Header matching ignores case, spaces, hyphens and a BOM.
  *
- * >>> This table is the single place to calibrate column names against the real export. <<<
+ * >>> This table is the single place that defines what each entity's file must look like. <<<
  */
-interface Column { name: string; aliases: string[] }
+const normalize = normalizeHeader;
+
+interface Column { name: string; key: string }
+/** `header` is shown to the user exactly as exported (e.g. "USt-Satz"). */
+const col = (header: string): Column => ({ name: header, key: normalize(header) });
+
 interface Signature { format: 'csv' | 'json'; required: Column[] }
 
-const col = (name: string, ...aliases: string[]): Column => ({ name, aliases: [name, ...aliases] });
-
 export const SIGNATURES: Record<FileKind, Signature> = {
+  // partner_no | name | type | country | vat_id | iban | email | contact_person | city | created
+  // Optional (not checked): iban, email, contact_person, created
   partners: {
     format: 'csv',
-    required: [col('vat_id', 'vat', 'ust_idnr', 'ustid', 'ust_id'), col('city', 'ort', 'stadt')],
+    required: [col('partner_no'), col('name'), col('type'), col('country'), col('vat_id'), col('city')],
   },
+  // account | name | type
   chart_of_accounts: {
     format: 'csv',
-    required: [
-      col('account_no', 'account', 'account_number', 'konto', 'kontonummer', 'konto_nr'),
-      col('name', 'account_name', 'bezeichnung', 'description'),
-    ],
+    required: [col('account'), col('name'), col('type')],
   },
+  // date | currency | rate
   fx_rates: {
     format: 'csv',
-    required: [
-      col('date', 'rate_date', 'datum'),
-      col('rate', 'usd_eur', 'usd_eur_rate', 'fx_rate', 'kurs', 'wechselkurs'),
-    ],
+    required: [col('date'), col('currency'), col('rate')],
   },
+  // Rechnungsnr | Partnernr | Datum | Faellig | Waehrung | Netto | USt-Satz | USt | Brutto | Art | Beschreibung | Status
+  // Optional (not checked): Beschreibung
   invoices: {
     format: 'csv',
     required: [
-      col('invoice_no', 'invoice_number', 'invoice_id', 'invoice', 'rechnungsnummer', 'rechnungsnr', 'belegnr'),
-      col('status'),
+      col('Rechnungsnr'), col('Partnernr'), col('Datum'), col('Faellig'), col('Waehrung'), col('Netto'),
+      col('USt-Satz'), col('USt'), col('Brutto'), col('Art'), col('Status'),
     ],
   },
+  // id, booking_date, value_date, amount, currency, counterparty_name, counterparty_iban, reference
+  // Optional (not checked): value_date, counterparty_name
   bank_transactions: {
     format: 'json',
-    required: [col('reference', 'verwendungszweck', 'purpose'), col('iban', 'counterparty_iban')],
+    required: [col('id'), col('booking_date'), col('amount'), col('currency'), col('counterparty_iban'), col('reference')],
   },
 };
 
@@ -50,9 +56,6 @@ interface Shape {
   headerRow: number;
   problem?: string;
 }
-
-const normalize = (s: string) =>
-  s.replace(/^\uFEFF/, '').trim().replace(/^"|"$/g, '').trim().toLowerCase().replace(/[\s\-.]+/g, '_');
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -92,12 +95,12 @@ function readShape(buffer: Buffer): Shape {
   const lines = text.split(/\r?\n/);
   const idx = lines.findIndex((l) => l.trim() !== '');
   const line = lines[idx];
-  const delimiter = [';', ',', '\t'].sort((a, b) => line.split(b).length - line.split(a).length)[0];
+  const delimiter = detectDelimiter(line);
   return { format: 'csv', columns: new Set(line.split(delimiter).map(normalize)), headerRow: idx + 1 };
 }
 
 const matches = (shape: Shape, sig: Signature) =>
-  shape.format === sig.format && sig.required.every((c) => c.aliases.some((a) => shape.columns.has(a)));
+  shape.format === sig.format && sig.required.every((c) => shape.columns.has(c.key));
 
 /** Returns rejection errors; an empty list means the file fits the declared entity. */
 export function checkSignature(kind: FileKind, fileName: string, buffer: Buffer): RowError[] {
@@ -118,10 +121,10 @@ export function checkSignature(kind: FileKind, fileName: string, buffer: Buffer)
     return [err('(file)', `"${step.title}" expects a ${sig.format.toUpperCase()} file, but this is ${shape.format.toUpperCase()}.${where}`)];
   }
 
-  const missing = sig.required.filter((c) => !c.aliases.some((a) => shape.columns.has(a)));
+  const missing = sig.required.filter((c) => !shape.columns.has(c.key));
   if (missing.length === 0) return [];
 
-  const found = [...shape.columns].slice(0, 12).join(', ');
+  const found = [...shape.columns].slice(0, 14).join(', ');
   return missing.map((c) =>
     err(c.name, `Missing required ${sig.format === 'csv' ? 'column' : 'key'} "${c.name}" for "${step.title}".${where}`, `Found: ${found}`),
   );
