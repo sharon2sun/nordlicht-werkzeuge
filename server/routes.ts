@@ -1,11 +1,13 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import type Database from 'better-sqlite3';
 import { importFile } from './services/import';
 import {
   confirmManualReconciliation,
-  getMatchedReconciliations,
-  getReconcileOverview,
+  getMatchedReconciliationsPage,
+  getReconcileDashboard,
+  getUnmatchedTransactionsPage,
+  getUnpaidInvoicesPage,
   ReconcileRequestError,
   runReconciliation,
 } from './services/reconcile';
@@ -16,6 +18,38 @@ const upload = multer({
   limits: { fileSize: 20 * 1024 * 1024, files: 12 },
   // defParamCharset: 'utf8',
 });
+
+function parsePageQuery<const SortKeys extends readonly string[]>(
+  req: Request,
+  res: Response,
+  allowedSorts: SortKeys,
+  defaultSort: SortKeys[number],
+): { page: number; sort: SortKeys[number]; order: 'asc' | 'desc' } | null {
+  const rawPage = req.query.page;
+  const page = rawPage === undefined
+    ? 1
+    : typeof rawPage === 'string' && /^\d+$/.test(rawPage)
+      ? Number(rawPage)
+      : NaN;
+  if (!Number.isSafeInteger(page) || page < 1) {
+    res.status(400).json({ error: 'Page must be a positive integer.' });
+    return null;
+  }
+
+  const sort = req.query.sort === undefined ? defaultSort : req.query.sort;
+  if (typeof sort !== 'string' || !allowedSorts.includes(sort)) {
+    res.status(400).json({ error: `Sort must be one of: ${allowedSorts.join(', ')}.` });
+    return null;
+  }
+
+  const order = req.query.order === undefined ? 'desc' : req.query.order;
+  if (order !== 'asc' && order !== 'desc') {
+    res.status(400).json({ error: 'Order must be "asc" or "desc".' });
+    return null;
+  }
+
+  return { page, sort, order };
+}
 
 export function createRouter(db: Database.Database): Router {
   const api = Router();
@@ -52,8 +86,37 @@ export function createRouter(db: Database.Database): Router {
     res.json({ runs: rows.map(({ errorsJson, ...r }) => ({ ...r, errors: JSON.parse(errorsJson) })) });
   });
 
-  api.get('/reconcile', (_req, res) => res.json(getReconcileOverview(db)));
-  api.get('/reconcile/matched', (_req, res) => res.json({ matches: getMatchedReconciliations(db) }));
+  api.get('/reconcile', (_req, res) => res.json(getReconcileDashboard(db)));
+  api.get('/reconcile/unmatched', (req, res) => {
+    const query = parsePageQuery(req, res, ['bookingDate'], 'bookingDate');
+    if (!query) return;
+    res.json(getUnmatchedTransactionsPage(db, query.page, query.order));
+  });
+  api.get('/reconcile/unpaid', (req, res) => {
+    const query = parsePageQuery(req, res, ['invoiceDate', 'dueDate'], 'invoiceDate');
+    if (!query) return;
+    const eligibleOnly = req.query.eligibleOnly === 'true';
+    if (req.query.eligibleOnly !== undefined && req.query.eligibleOnly !== 'true' && req.query.eligibleOnly !== 'false') {
+      return res.status(400).json({ error: 'eligibleOnly must be "true" or "false".' });
+    }
+    res.json(getUnpaidInvoicesPage(
+      db,
+      query.page,
+      query.sort,
+      query.order,
+      eligibleOnly,
+    ));
+  });
+  api.get('/reconcile/matched', (req, res) => {
+    const query = parsePageQuery(req, res, ['bookingDate', 'invoiceDate', 'matchedDate'], 'matchedDate');
+    if (!query) return;
+    res.json(getMatchedReconciliationsPage(
+      db,
+      query.page,
+      query.sort,
+      query.order,
+    ));
+  });
   api.post('/reconcile', (_req, res) => res.json(runReconciliation(db)));
   api.post('/reconcile/confirm', (req, res, next) => {
     try {

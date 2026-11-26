@@ -79,10 +79,12 @@ data/                      SQLite database (gitignored, created on first run)
 |--------|----------|-------------|
 | POST | /api/import | Upload and import files |
 | GET | /api/import-runs | List import runs with counts |
-| GET | /api/reconcile | Reconciliation overview |
+| GET | /api/reconcile | Reconciliation dashboard summary |
+| GET | /api/reconcile/unmatched?page=1&sort=bookingDate&order=desc | Paginated unmatched transactions |
+| GET | /api/reconcile/unpaid?page=1&sort=invoiceDate&order=desc | Paginated unpaid invoices |
+| GET | /api/reconcile/matched?page=1&sort=matchedDate&order=desc | Paginated confirmed matches |
 | POST | /api/reconcile | Run eligible reconciliation matches |
 | POST | /api/reconcile/confirm | Confirm a manual match |
-| GET | /api/reconcile/matched | List confirmed invoice-to-transaction matches |
 
 ## Evaluation Criteria Mapping
 

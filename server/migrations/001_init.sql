@@ -90,6 +90,8 @@ CREATE TABLE invoices (
 );
 CREATE INDEX idx_invoices_partner ON invoices(partner_no);
 CREATE INDEX idx_invoices_reconcile_status ON invoices(reconcile_status);
+CREATE INDEX idx_invoices_reconcile_invoice_date ON invoices(invoice_date, invoice_no, reconcile_status);
+CREATE INDEX idx_invoices_reconcile_due_date ON invoices(due_date, invoice_no, reconcile_status);
 
 -- 5. bank_transactions -------------------------------------------------------
 -- Source keys: id, booking_date, value_date, amount, currency, counterparty_name, counterparty_iban, reference
@@ -112,6 +114,8 @@ CREATE TABLE bank_transactions (
 );
 CREATE INDEX idx_bank_iban ON bank_transactions(counterparty_iban);
 CREATE INDEX idx_bank_transactions_reconcile_status ON bank_transactions(reconcile_status);
+CREATE INDEX idx_bank_transactions_reconcile_booking_date
+  ON bank_transactions(booking_date, tx_id, reconcile_status);
 
 -- 6. reconciliations: bank transaction <-> invoice links (n:m) ---------------
 CREATE TABLE reconciliations (
@@ -124,6 +128,8 @@ CREATE TABLE reconciliations (
   created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   UNIQUE (tx_id, invoice_no)
 );
+CREATE INDEX idx_reconciliations_status_created_at
+  ON reconciliations(status, created_at, id);
 
 -- 7. fx_rates: daily USD reference rates, quoted as USD per 1 EUR -----------
 -- Source header: date | currency | rate

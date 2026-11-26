@@ -1,9 +1,9 @@
 import type Database from 'better-sqlite3';
 import type {
-  ReconcileOverview,
+  PaginatedRows,
+  ReconcileDashboard,
   ReconcileStatus,
   MatchedReconciliation,
-  ReviewItem,
   UnmatchedTransaction,
   UnpaidInvoice,
 } from '../types';
@@ -40,82 +40,72 @@ interface CandidateWithEur extends TransactionCandidate {
 
 const source = (file: string, row: number) => ({ file, row });
 
-export function getMatchedReconciliations(db: Database.Database): MatchedReconciliation[] {
-  return db.prepare(
-    `SELECT r.id, r.tx_id AS txId, tx.booking_date AS bookingDate,
-            tx.amount_cents AS transactionAmountCents, tx.currency AS transactionCurrency,
-            tx.counterparty_name AS counterparty, r.invoice_no AS invoiceNo,
-            i.invoice_date AS invoiceDate, i.gross_cents AS invoiceAmountCents,
-            i.currency AS invoiceCurrency, r.method, r.explanation, r.created_at AS createdAt
-     FROM reconciliations r
-     JOIN bank_transactions tx ON tx.tx_id=r.tx_id
-     JOIN invoices i ON i.invoice_no=r.invoice_no
-     WHERE r.status='matched'
-     ORDER BY r.created_at DESC, r.id DESC`,
-  ).all() as MatchedReconciliation[];
+const PAGE_SIZE = 100;
+type PageOrder = 'asc' | 'desc';
+
+function pageBounds(total: number, requestedPage: number) {
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const page = Math.min(Math.max(1, requestedPage), pageCount);
+  return { page, pageSize: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE };
 }
 
-export function getReconcileOverview(db: Database.Database): ReconcileOverview {
-  const bankTransactions = (db.prepare('SELECT COUNT(*) AS count FROM bank_transactions').get() as { count: number }).count;
-  const invoiceCount = (db.prepare('SELECT COUNT(*) AS count FROM invoices').get() as { count: number }).count;
-  const matched = Number(
-    (db.prepare(`SELECT COUNT(DISTINCT tx_id) AS count FROM reconciliations WHERE status='matched'`).get() as { count: number }).count,
+function rowCount(db: Database.Database, sql: string, ...params: unknown[]): number {
+  return Number((db.prepare(sql).get(...params) as { count: number }).count);
+}
+
+export function getReconcileDashboard(db: Database.Database): ReconcileDashboard {
+  const bankTransactions = rowCount(db, 'SELECT COUNT(*) AS count FROM bank_transactions');
+  const invoices = rowCount(db, 'SELECT COUNT(*) AS count FROM invoices');
+  const matched = rowCount(db, `SELECT COUNT(DISTINCT tx_id) AS count FROM reconciliations WHERE status='matched'`);
+  const matchedReconciliations = rowCount(db, `SELECT COUNT(*) AS count FROM reconciliations WHERE status='matched'`);
+  const unmatchedTransactions = rowCount(
+    db,
+    `SELECT COUNT(*) AS count FROM bank_transactions WHERE reconcile_status IS NOT 'success'`,
   );
-  const matchedReconciliations = Number(
-    (db.prepare(`SELECT COUNT(*) AS count FROM reconciliations WHERE status='matched'`).get() as { count: number }).count,
+  const unpaidInvoices = rowCount(
+    db,
+    `SELECT COUNT(*) AS count FROM invoices WHERE reconcile_status IS NOT 'success'`,
+  );
+  const invoiceConflicts = rowCount(db, 'SELECT COUNT(*) AS count FROM invoices WHERE needs_review=1');
+  const weakMatches = rowCount(
+    db,
+    `SELECT
+       (SELECT COUNT(*) FROM invoices WHERE reconcile_status='error') +
+       (SELECT COUNT(*) FROM bank_transactions WHERE reconcile_status='error') AS count`,
   );
 
-  const reviewItems: ReviewItem[] = [];
-  const invoiceReviews = db.prepare(
-    `SELECT invoice_no, review_reason, source_file, source_row
-     FROM invoices WHERE needs_review=1 ORDER BY invoice_no`,
-  ).all() as Array<{ invoice_no: string; review_reason: string | null; source_file: string; source_row: number }>;
-  for (const invoice of invoiceReviews) {
-    reviewItems.push({
-      kind: 'invoice_conflict',
-      entity: 'invoice',
-      key: invoice.invoice_no,
-      reason: invoice.review_reason ?? 'Conflicting invoice data requires manual review.',
-      source: source(invoice.source_file, invoice.source_row),
-    });
-  }
+  return {
+    summary: {
+      bankTransactions,
+      invoices,
+      matched,
+      matchedReconciliations,
+      unmatchedTransactions,
+      unpaidInvoices,
+      invoiceConflicts,
+      weakMatches,
+      needsReview: invoiceConflicts + weakMatches,
+    },
+  };
+}
 
-  const invoiceErrors = db.prepare(
-    `SELECT invoice_no, reconcile_reason, source_file, source_row
-     FROM invoices WHERE reconcile_status='error' ORDER BY invoice_no`,
-  ).all() as Array<{ invoice_no: string; reconcile_reason: string | null; source_file: string; source_row: number }>;
-  for (const invoice of invoiceErrors) {
-    reviewItems.push({
-      kind: 'weak_match',
-      entity: 'invoice',
-      key: invoice.invoice_no,
-      reason: invoice.reconcile_reason ?? 'No confident bank transaction match was found.',
-      source: source(invoice.source_file, invoice.source_row),
-    });
-  }
-
-  const transactionErrors = db.prepare(
-    `SELECT tx_id, reconcile_reason, source_file, source_row
-     FROM bank_transactions WHERE reconcile_status='error' ORDER BY tx_id`,
-  ).all() as Array<{ tx_id: string; reconcile_reason: string | null; source_file: string; source_row: number }>;
-  for (const transaction of transactionErrors) {
-    reviewItems.push({
-      kind: 'weak_match',
-      entity: 'transaction',
-      key: transaction.tx_id,
-      reason: transaction.reconcile_reason ?? 'No confident invoice match was found.',
-      source: source(transaction.source_file, transaction.source_row),
-    });
-  }
-
-  const unmatchedTransactions = db.prepare(
+export function getUnmatchedTransactionsPage(
+  db: Database.Database,
+  requestedPage: number,
+  order: PageOrder,
+): PaginatedRows<UnmatchedTransaction> {
+  const total = rowCount(db, `SELECT COUNT(*) AS count FROM bank_transactions WHERE reconcile_status IS NOT 'success'`);
+  const page = pageBounds(total, requestedPage);
+  const direction = order === 'asc' ? 'ASC' : 'DESC';
+  const rows = db.prepare(
     `SELECT tx_id AS txId, booking_date AS bookingDate, amount_cents AS amountCents,
             currency, counterparty_name AS counterparty, counterparty_iban AS iban,
             reference, source_file AS sourceFile, source_row AS sourceRow,
             reconcile_status AS reconcileStatus, reconcile_reason AS reconcileReason
      FROM bank_transactions WHERE reconcile_status IS NOT 'success'
-     ORDER BY booking_date, tx_id`,
-  ).all() as Array<{
+     ORDER BY booking_date ${direction}, tx_id ${direction}
+     LIMIT ? OFFSET ?`,
+  ).all(PAGE_SIZE, page.offset) as Array<{
     txId: string;
     bookingDate: string;
     amountCents: number;
@@ -129,15 +119,37 @@ export function getReconcileOverview(db: Database.Database): ReconcileOverview {
     reconcileReason: string | null;
   }>;
 
-  const unpaidInvoices = db.prepare(
+  return {
+    rows: rows.map(({ sourceFile, sourceRow, ...row }) => ({ ...row, source: source(sourceFile, sourceRow) })),
+    ...page,
+    total,
+  };
+}
+
+export function getUnpaidInvoicesPage(
+  db: Database.Database,
+  requestedPage: number,
+  sortBy: 'invoiceDate' | 'dueDate',
+  order: PageOrder,
+  eligibleOnly = false,
+): PaginatedRows<UnpaidInvoice> {
+  const where = eligibleOnly
+    ? `reconcile_status IS NOT 'success' AND needs_review=0`
+    : `reconcile_status IS NOT 'success'`;
+  const total = rowCount(db, `SELECT COUNT(*) AS count FROM invoices WHERE ${where}`);
+  const page = pageBounds(total, requestedPage);
+  const direction = order === 'asc' ? 'ASC' : 'DESC';
+  const dateColumn = sortBy === 'dueDate' ? 'due_date' : 'invoice_date';
+  const rows = db.prepare(
     `SELECT invoice_no AS invoiceNo, partner_no AS partnerNo, invoice_date AS invoiceDate,
             due_date AS dueDate, gross_cents AS amountCents, currency, status,
             source_file AS sourceFile, source_row AS sourceRow,
             reconcile_status AS reconcileStatus, reconcile_reason AS reconcileReason,
             needs_review AS needsReview, review_reason AS reviewReason
-     FROM invoices WHERE reconcile_status IS NOT 'success'
-     ORDER BY COALESCE(due_date, invoice_date), invoice_no`,
-  ).all() as Array<{
+     FROM invoices WHERE ${where}
+     ORDER BY ${dateColumn} IS NULL, ${dateColumn} ${direction}, invoice_no ${direction}
+     LIMIT ? OFFSET ?`,
+  ).all(PAGE_SIZE, page.offset) as Array<{
     invoiceNo: string;
     partnerNo: string;
     invoiceDate: string;
@@ -153,27 +165,46 @@ export function getReconcileOverview(db: Database.Database): ReconcileOverview {
     reviewReason: string | null;
   }>;
 
-  const summary = {
-    bankTransactions,
-    invoices: invoiceCount,
-    matched,
-    matchedReconciliations,
-    needsReview: reviewItems.length,
-  };
-
   return {
-    summary,
-    reviewItems,
-    unmatchedTransactions: unmatchedTransactions.map(({ sourceFile, sourceRow, ...row }) => ({
-      ...row,
-      source: source(sourceFile, sourceRow),
-    })) as UnmatchedTransaction[],
-    unpaidInvoices: unpaidInvoices.map(({ sourceFile, sourceRow, needsReview, ...row }) => ({
+    rows: rows.map(({ sourceFile, sourceRow, needsReview, ...row }) => ({
       ...row,
       needsReview: needsReview === 1,
       source: source(sourceFile, sourceRow),
-    })) as UnpaidInvoice[],
+    })),
+    ...page,
+    total,
   };
+}
+
+export function getMatchedReconciliationsPage(
+  db: Database.Database,
+  requestedPage: number,
+  sortBy: 'bookingDate' | 'invoiceDate' | 'matchedDate',
+  order: PageOrder,
+): PaginatedRows<MatchedReconciliation> {
+  const total = rowCount(db, `SELECT COUNT(*) AS count FROM reconciliations WHERE status='matched'`);
+  const page = pageBounds(total, requestedPage);
+  const direction = order === 'asc' ? 'ASC' : 'DESC';
+  const dateColumn = {
+    bookingDate: 'tx.booking_date',
+    invoiceDate: 'i.invoice_date',
+    matchedDate: 'r.created_at',
+  }[sortBy];
+  const rows = db.prepare(
+    `SELECT r.id, r.tx_id AS txId, tx.booking_date AS bookingDate,
+            tx.amount_cents AS transactionAmountCents, tx.currency AS transactionCurrency,
+            tx.counterparty_name AS counterparty, r.invoice_no AS invoiceNo,
+            i.invoice_date AS invoiceDate, i.gross_cents AS invoiceAmountCents,
+            i.currency AS invoiceCurrency, r.method, r.explanation, r.created_at AS createdAt
+     FROM reconciliations r
+     JOIN bank_transactions tx ON tx.tx_id=r.tx_id
+     JOIN invoices i ON i.invoice_no=r.invoice_no
+     WHERE r.status='matched'
+     ORDER BY ${dateColumn} ${direction}, r.id ${direction}
+     LIMIT ? OFFSET ?`,
+  ).all(PAGE_SIZE, page.offset) as MatchedReconciliation[];
+
+  return { rows, ...page, total };
 }
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -212,7 +243,7 @@ function resolveEurAmount(db: Database.Database, transaction: TransactionCandida
   return eurCents;
 }
 
-export function runReconciliation(db: Database.Database): ReconcileOverview {
+export function runReconciliation(db: Database.Database): ReconcileDashboard {
   const run = db.transaction(() => {
     db.prepare(
       `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL
@@ -342,7 +373,7 @@ export function runReconciliation(db: Database.Database): ReconcileOverview {
 
   });
   run();
-  return getReconcileOverview(db);
+  return getReconcileDashboard(db);
 }
 
 export class ReconcileRequestError extends Error {
@@ -356,7 +387,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function confirmManualReconciliation(db: Database.Database, input: unknown): ReconcileOverview {
+export function confirmManualReconciliation(db: Database.Database, input: unknown): ReconcileDashboard {
   if (!isRecord(input)) throw new ReconcileRequestError('A confirmation payload is required.');
 
   const rawTxIds = input.txIds;
@@ -444,5 +475,5 @@ export function confirmManualReconciliation(db: Database.Database, input: unknow
   });
 
   confirm();
-  return getReconcileOverview(db);
+  return getReconcileDashboard(db);
 }

@@ -113,25 +113,23 @@ export interface UnpaidInvoice {
   source: SourceRef;
 }
 
-/** Something a human must decide. */
-export interface ReviewItem {
-  kind: 'invoice_conflict' | 'weak_match';
-  entity: 'invoice' | 'transaction';
-  key: string;           // invoice number or transaction key
-  reason: string;
-  source: SourceRef;     // the record currently stored
-  competing?: SourceRef; // the record that could not be ordered against it
-}
-
-export interface ReconcileOverview {
+export interface ReconcileDashboard {
   summary: {
     bankTransactions: number;
     invoices: number;
     matched: number;
     matchedReconciliations: number;
+    unmatchedTransactions: number;
+    unpaidInvoices: number;
+    invoiceConflicts: number;
+    weakMatches: number;
     needsReview: number;
   };
-  reviewItems: ReviewItem[];
-  unmatchedTransactions: UnmatchedTransaction[];
-  unpaidInvoices: UnpaidInvoice[];
+}
+
+export interface PaginatedRows<T> {
+  rows: T[];
+  page: number;
+  pageSize: number;
+  total: number;
 }

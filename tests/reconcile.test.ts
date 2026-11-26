@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runMigrations } from '../server/scripts/migrate';
 import {
   confirmManualReconciliation,
-  getMatchedReconciliations,
-  getReconcileOverview,
+  getMatchedReconciliationsPage,
+  getReconcileDashboard,
+  getUnmatchedTransactionsPage,
+  getUnpaidInvoicesPage,
   ReconcileRequestError,
   runReconciliation,
 } from '../server/services/reconcile';
@@ -123,13 +125,13 @@ describe('reconciliation', () => {
 
     const overview = runReconciliation(db);
     expect(overview.summary.matched).toBe(0);
-    expect(overview.unmatchedTransactions[0]).toMatchObject({
+    expect(getUnmatchedTransactionsPage(db, 1, 'desc').rows[0]).toMatchObject({
       txId: 'TX-3',
       reconcileStatus: 'error',
       reconcileReason: 'More than one invoice has the same amount within the date window.',
     });
-    expect(overview.reviewItems).toHaveLength(3);
-    expect(getReconcileOverview(db).summary.needsReview).toBe(3);
+    expect(overview.summary.needsReview).toBe(3);
+    expect(getReconcileDashboard(db).summary.needsReview).toBe(3);
   });
 
   it('manually matches one transaction to multiple invoices with the supplied explanation', () => {
@@ -168,7 +170,7 @@ describe('reconciliation', () => {
       { reconcile_status: 'success' },
       { reconcile_status: 'success' },
     ]);
-    expect(getMatchedReconciliations(db)).toMatchObject([
+    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc').rows).toMatchObject([
       {
         txId: 'TX-5',
         invoiceNo: 'INV-6',
@@ -266,5 +268,36 @@ describe('reconciliation', () => {
       explanation: 'Ambiguous many-to-many mapping.',
     })).toThrow(ReconcileRequestError);
     expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
+  });
+
+  it('paginates all reconciliation lists with database date ordering', () => {
+    openTestDb();
+    for (let index = 0; index <= 100; index++) {
+      const date = new Date(Date.UTC(2026, 0, index + 1)).toISOString().slice(0, 10);
+      const suffix = String(index).padStart(3, '0');
+      const invoiceNo = `INV-${suffix}`;
+      const txId = `TX-${suffix}`;
+      addInvoice(invoiceNo, 'K1', 1000, { invoiceDate: date, dueDate: date });
+      addTransaction(txId, 1000, { bookingDate: date });
+      db.prepare(
+        `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
+         VALUES (?, ?, 'manual', 'matched', 'test match')`,
+      ).run(txId, invoiceNo);
+    }
+
+    const transactions = getUnmatchedTransactionsPage(db, 1, 'desc');
+    expect(transactions).toMatchObject({ page: 1, pageSize: 100, total: 101 });
+    expect(transactions.rows).toHaveLength(100);
+    expect(transactions.rows[0].txId).toBe('TX-100');
+
+    const invoices = getUnpaidInvoicesPage(db, 2, 'invoiceDate', 'asc');
+    expect(invoices).toMatchObject({ page: 2, pageSize: 100, total: 101 });
+    expect(invoices.rows).toHaveLength(1);
+    expect(invoices.rows[0].invoiceNo).toBe('INV-100');
+
+    const matches = getMatchedReconciliationsPage(db, 2, 'bookingDate', 'desc');
+    expect(matches).toMatchObject({ page: 2, pageSize: 100, total: 101 });
+    expect(matches.rows).toHaveLength(1);
+    expect(matches.rows[0].txId).toBe('TX-000');
   });
 });
