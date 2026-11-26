@@ -19,3 +19,50 @@
 
 ---
 
+## DL-003: Import Order Independence — Handling Invoice Out-of-Order Uploads and Status Conflicts
+
+**Decision:** Invoice file upload order is not trusted. The import engine treats each file as an independent snapshot, not a chronological stream. When an older-status record (e.g., `open`) arrives after a newer-status record (e.g., `corrected`) for the same invoice number, the `open` record is rejected. When two `corrected` records arrive for the same invoice number, the engine compares the invoice date: if dates differ, the later record wins and overwrites the earlier record; if dates match, the record is flagged for manual review. When an `open` record arrives for an invoice number that already holds an open record, the new record overwrites the stored one. When two `corrected` records have the same invoice date and every field is identical, the engine silently does nothing: no update, no review flag.
+
+**Alternatives Considered:**
+- *Process files strictly in upload order, last write wins*: Simplest logic, no conflict detection. **Drawback:** a user uploading October's delta before September's original would permanently overwrite corrected data with stale open data, destroying the audit trail and producing wrong reconciliation results.
+- *Require files to be uploaded in chronological order*: Pushes sequencing burden to the user. **Drawback:** the UI gives no enforcement mechanism; a reviewer demoing the tool will not know the correct order, leading to a broken demo.
+- *Always reject duplicates regardless of status*: Safe but lossy. **Drawback:** if the user uploads two corrected versions, the second update would be silently dropped, leaving outdated data in the database.
+
+---
+
+## DECISION-004: Explicit Per-Entity Upload Buttons with Schema Validation
+
+**Decision:** Five explicit upload buttons, one per entity type, arranged in workflow order:
+
+| # | Button Label | Entity | Format | Backend Route |
+|---|-------------|--------|--------|---------------|
+| 1 | Customers & Vendors | partners | CSV | `POST /api/import/partners` |
+| 2 | Chart of Accounts | accounts | CSV | `POST /api/import/accounts` |
+| 3 | FX Rates USD→EUR | fx_rates | CSV | `POST /api/import/fx-rates` |
+| 4 | Invoices | invoices | CSV | `POST /api/import/invoices` |
+| 5 | Bank Transactions | bank_transactions | JSON | `POST /api/import/bank` |
+
+The button order follows the finance team operational workflow: master data first, then reference data, then transactions. This ensures referential integrity — partners exist before invoices reference them; FX rates exist before USD bank transactions are converted.
+
+Schema validation on upload: every file is validated against expected column headers (CSV) or expected keys (JSON) before any row is processed.
+
+- **CSV entities:** The parser reads the header row and checks that all required columns for that entity are present. If a user uploads an invoices file through the "Customers & Vendors" button, the header check fails immediately. The file is rejected with a message such as: *"File does not match Customers & Vendors schema. Found columns: invoice_no, amount, date. Expected: partner_id, name, vat_id, city. Did you select the wrong entity type?"*
+- **Bank Transactions (JSON):** The parser validates required keys (`transaction_id`, `iban`, `reference`, `amount`, `currency`, `date`). If the JSON structure does not match, the file is rejected before any parsing begins.
+
+The route tells the system what schema to expect. The file contents are verified against that expectation. A mismatch means hard reject, zero rows imported.
+
+**Alternatives Considered:**
+| Alternative | Why Rejected |
+|---|---|
+| Single upload button, backend infers entity from filename | Filenames are arbitrary and unreliable; a misdetected file would silently route to the wrong parser and corrupt data |
+| Single upload button, backend infers entity from header/key inspection | Header inference is fragile — different entities share similar column names (e.g. `date`, `amount` appear in both invoices and bank transactions); a false match would send data to the wrong import logic with no clear error message to the user |
+| Single upload button, backend asks user to confirm inferred type | Adds an extra UI step and still relies on imperfect inference; a wrong auto-detection with a careless user click would import bad data silently |
+
+### Trade-offs
+
+Five buttons instead of one means slightly more UI real estate, but the trade-off is overwhelmingly positive: zero ambiguity, zero misrouted files, and an interface that guides the user through the correct operational sequence. Schema validation adds one header-read step before the actual import begins, which is negligible in cost but means the very first row determines rejection — which is exactly the desired behavior.
+
+---
+
+
+
