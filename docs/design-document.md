@@ -14,41 +14,39 @@ Nordlicht Werkzeuge GmbH must migrate financial data from a legacy accounting sy
 
 All invoice files — regardless of whether they contain new invoices or historical corrections — are treated uniformly. There is no separate "delta" vs "base" file distinction. The system resolves conflicts through data semantics, not file classification.
 
-**Non-negotiable requirements:** idempotent import, full traceability to source, reproducible results, local-only processing, actionable error reporting.
+**Non-negotiable requirements:** idempotent import, source traceability, reproducible results, no third-party data processing, and actionable error reporting.
 
 ## 2. Architecture Overview
 
-The frontend exposes five explicit upload buttons, one per entity type, arranged in operational workflow order: Customers & Vendors, Chart of Accounts, FX Rates, Invoices, Bank Transactions. Each button posts to its own dedicated backend route. The Reconcile page exposes a separate "Run Reconciliation" button for manual, incremental matching.
+The frontend exposes five workflow-ordered upload buttons: Customers & Vendors, Chart of Accounts, FX Rates, Invoices, and Bank Transactions. Each submits one file and its declared `kind` to the shared `POST /api/import` endpoint. The Reconcile page has three lists—unmatched transactions, unpaid invoices, and matched records—and a separate "Run Reconciliation" button.
 
-The backend is a single-process, synchronous pipeline. No message queues, no background workers, no external services. The dataset is small (thousands of rows, not millions), so a single-threaded pipeline wrapped in SQLite transactions provides stronger consistency and simpler debugging than an async or event-driven architecture.
+The backend is a single-process, synchronous pipeline with no message queue or background worker. Each file is imported in its own SQLite transaction. Reconciliation lists use server-side pagination and sorting (100 rows per page).
 
-Each route calls exactly one parser with exactly one expected schema. CSV parsers validate required header columns; the JSON parser validates required keys. A structural mismatch produces an immediate hard reject with zero rows imported, preventing a user from uploading the wrong file type through the wrong button.
+For the current study case, each upload accepts exactly one file; additional files are submitted separately, and the UI runs one import at a time. Multi-file and cross-entity parallel imports are deferred to v2. Reconciliation is synchronous and is never triggered by an upload.
+
+The shared import endpoint validates the declared entity against required CSV headers or JSON keys, then dispatches to that entity's parser and import handler. A schema mismatch rejects the file before any data rows are imported.
 
 ## 3. Key Design Decisions
 
 ### 3.1 SQLite over PostgreSQL
 
-SQLite is chosen because the reviewer runs `git clone && npm install && npm run dev` with zero configuration. PostgreSQL would add a mandatory environment setup step. SQLite's single-writer limitation is irrelevant for a single-user import tool. ACID compliance, foreign key enforcement, and WAL mode are all available without any external dependency.
+The app uses `better-sqlite3` and creates `data/agentf.db` by default; `AGENTF_DB` can override the path. Foreign-key enforcement is enabled. The database uses SQLite's `DELETE` journal mode (not WAL), which suits the current single-user workflow without an external service.
 
-### 3.2 Idempotency: SHA-256 File Hash + Entity-Specific Upsert
+### 3.2 Idempotency: SHA-256 File Hash + Entity-Specific Conflict Rules
 
-On every upload, the system computes a SHA-256 hash of the raw file buffer and queries `import_runs` for an existing `file_hash_sha256`. If found, this is a re-import of an identical file and rows are upserted by the `UNIQUE(source_file, source_line)` constraint. No duplicates are created.
+Each upload is hashed with SHA-256. If `import_runs` contains the same `file_sha256` and `kind` with status `imported`, the upload is recorded as `skipped_duplicate`; its rows are not reprocessed. A different file is imported in a per-file transaction using entity-specific business keys. There is no `batch_no` or unique `(source_file, source_row)` constraint.
 
-A global `batch_no` counter increments on every successful upload, establishing chronological order across all imports.
+Partners use `partner_no`, accounts use `account_no`, FX rates use `(rate_date, currency)`, and bank transactions use `tx_id`. Changed rows are updated; identical rows are left unchanged.
 
-For partners, accounts, and fx_rates: simple INSERT OR REPLACE on the business key. Later write wins.
+Invoice conflicts use these rules:
 
-For invoices: a three-layer conflict resolution rule when an existing `invoice_no` is encountered:
-
-- Layer 1 — Status semantics: if the existing row has `status = 'corrected'` and the incoming row has `status != 'corrected'`, the incoming row is rejected. A corrected invoice can never be overwritten by an open one. Conversely, if the incoming row has `status = 'corrected'`, it always overwrites regardless of date.
-- Layer 2 — Date辅助: if both rows have `status = 'open'`, the incoming row is rejected if its `invoice_date` is earlier than the existing row's date (stale data detection).
-- Layer 3 — Batch tiebreaker: if both rows have the same status and same date, the row with the higher `batch_no` wins.
-
-For bank_transactions: INSERT OR REPLACE on `txn_ref` business key. No semantic conflict resolution needed.
+- A stored `corrected` invoice cannot be replaced by an incoming `open` invoice.
+- For two `corrected` versions, an older invoice date is rejected; a newer date replaces the stored version. Same-date identical data is a no-op; same-date differences are flagged for review and the stored version is kept.
+- Other changed versions—including `open` over `open` and `corrected` over `open`—replace the stored data. Thus, upload order can affect changed `open` versions.
 
 ### 3.3 Parser Layer as the Sole Locale Boundary
 
-All German-format normalization happens exclusively in `parsers/csv-de.ts`. The database stores only ISO dates and standard decimal numbers. No downstream code needs any locale awareness. This is a hard architectural boundary.
+German-format parsing is handled in `parsers/csv-de.ts`; bank JSON amounts use English-format parsing in `parsers/bank-transactions.ts`. Dates are stored as ISO text and monetary amounts as integer cents (FX rates use `REAL`). Import and reconciliation logic operates on these normalized values; the UI formats values for display.
 
 | Raw Input | Parsed Output | Rule |
 |-----------|---------------|------|
@@ -64,46 +62,50 @@ Each parser also validates file structure against the expected schema for that e
 
 Reconciliation is never triggered automatically after a file upload. The Reconcile page exposes a single "Run Reconciliation" button. The user clicks it when both data sets are ready. This prevents wasted computation and misleading partial results during incremental uploads.
 
-Both `invoices` and `bank_transactions` carry a `reconcile_status` column with four states: `NULL` (never processed), `'pending'` (eligible for matching), `'success'` (matched), `'error'` (attempted but no confident match found). A `reconcile_reason` column stores the explanation when a record is marked `error`. On each run, only records with status `NULL`, `'pending'`, or `'error'` are candidates. Records with `'success'` are skipped entirely.
+Both `invoices` and `bank_transactions` carry `reconcile_status`: `NULL` (unprocessed), `'pending'` (eligible), `'success'` (matched), or `'error'` (no confident match). `reconcile_reason` stores the review reason. Runs retry all non-`success` records; invoices marked `needs_review` are excluded.
 
-Matching priority is deterministic and fully auditable, with no AI or ML:
+Matching is deterministic and uses no AI or ML:
 
-1. Reference regex extraction — extract invoice number from the `reference` field (high confidence)
-2. IBAN match — transaction IBAN matches a partner's stored IBAN (medium confidence)
-3. Amount plus date heuristic — exact EUR amount match within plus or minus 3 calendar days of the invoice due date (or invoice date when no due date exists; low confidence)
-4. Unmatched — status set to `'error'`, flagged for manual review
+1. **Reference:** extract invoice numbers from `reference`; if several are present, an exact amount can disambiguate.
+2. **IBAN:** match the transaction IBAN to a partner; if that partner has multiple eligible invoices, an exact amount can disambiguate.
+3. **Amount/date:** exact EUR amount within three days of the due date, or invoice date if no due date exists.
+4. Remaining eligible transactions and invoices are set to `'error'` with a review reason.
 
-USD transactions are converted using the USD/EUR rate for their booking date before amount/date matching. If no rate is available, reference and IBAN matching remain available, but amount/date matching cannot be used.
+For USD transactions, the service looks up the USD/EUR rate for the booking date and stores the converted amount and rate. Without a rate, reference and IBAN matching remain available, but amount/date matching cannot be used.
 
 Every match must be explainable to a German tax auditor. A probabilistic model is not defensible in a financial audit.
 
 Manual matching is available from both the unmatched-transaction and unpaid-invoice lists. A reviewer can select one transaction with one or more invoices, or one invoice with one or more transactions. Each pair is stored as a `manual` reconciliation with the required explanation, and all selected records are marked `success`. Invoice data conflicts are not eligible for this action.
 
-Cascade-on-update: when an invoice is updated, the system resets the invoice's `reconcile_status` to `'pending'`, queries `reconciliations` for any linked bank transaction, resets that bank transaction's `reconcile_status` to `'pending'`, and deletes the corresponding `reconciliations` row. This releases both records back into the matching pool. The same logic applies if a bank transaction is updated.
+When invoice or transaction data changes, the importer resets the changed record and its linked records to `'pending'`, then deletes the stale reconciliation links.
 
 ### 3.5 Row-Level Error Isolation
 
-A single malformed row never aborts the entire file import. Each row is parsed and validated in a try-catch. On error, the row is appended to an errors array with filename, line number, field name, and a human-readable reason. After the loop, all valid rows are committed in a single SQLite transaction. Rejected rows are returned to the UI and persisted in `import_runs.errors_json` as JSON.
+Row-level validation failures are collected with file, row, field, and reason; rejected rows are skipped while valid rows are committed in one per-file SQLite transaction. Unexpected parser or database errors roll back the file and record the import as failed. Row errors are returned to the UI and stored in `import_runs.errors_json`.
 
 ## 4. Database Schema Summary
 
-The schema consists of 7 tables: `partners`, `accounts`, `invoices`, `bank_transactions`, `reconciliations`, `import_runs`, and `fx_rates`. The full DDL is in `migrations/001_init.sql`.
+The schema consists of 7 tables: `partners`, `accounts`, `invoices`, `bank_transactions`, `reconciliations`, `import_runs`, and `fx_rates`. The DDL is in `server/migrations/001_init.sql`.
 
-Every data table carries `source_file`, `source_line`, and `batch_no` for traceability. The `invoices` and `bank_transactions` tables additionally carry `reconcile_status` (NULL, pending, success, error) and `reconcile_reason`. The `import_runs` table stores `file_hash_sha256`, `batch_no`, row counts, and `errors_json`.
+Imported entity rows carry `import_run_id`, `source_file`, and `source_row`; the schema has no `batch_no`. `invoices` and `bank_transactions` also carry `reconcile_status` and `reconcile_reason`. `import_runs` stores `file_sha256`, row counts, errors, and the import result.
 
-This design preserves provenance in the database: records retain their source file, row number, and import run for audit purposes. The UI shows source file and row alongside reconciliation items.
+Unmatched transaction and unpaid invoice lists show source file and row. The Matched list shows the linked records, method, explanation, and match time, but not source references.
 
 ## 5. Extensibility Considerations
 
 | Future Need | How It Fits |
 |-------------|-------------|
-| New file formats (MT940, SEPA XML) | Add a new parser in `parsers/`; add a new route and button. `import_runs` already tracks arbitrary filenames and `batch_no`. |
-| Additional currencies (GBP, CHF) | `fx_rates` table gains a `currency_pair` column; `services/fx.ts` generalizes. |
-| Multi-user access | SQLite WAL mode supports concurrent readers; a write-lock queue prevents contention. Migration to PostgreSQL is isolated to `db.ts`. |
-| Audit compliance export | `import_runs.errors_json` plus per-row `source_file`, `source_line`, and `batch_no` provides a complete provenance record. |
-| Configurable reconciliation rules | Current rules are hardcoded in `services/reconcile.ts` but follow a clean priority interface. They can be promoted to a database-driven engine without changing the matching contract. |
-| Corrected invoice re-upload | The three-layer upsert rule already handles this. Upload through the same Invoices button; the system detects `corrected` status and overwrites. Cascade logic resets `reconcile_status` so the corrected invoice is re-matched on the next manual run. |
+| New file formats (MT940, SEPA XML) | Add a parser and handler, then register its signature and import step; the shared endpoint dispatches by `kind`. |
+| Multi-file and parallel imports (v2) | Accept multiple files per entity and process them serially in submission order; schedule different entities in parallel while preserving database transaction guarantees. |
+| Large-scale asynchronous reconciliation (v2) | Create background reconciliation jobs and persist lifecycle/results in a reconciliation jobs table. The UI will need Refresh or equivalent status polling; neither is needed for the current synchronous flow. |
+| Additional currencies (GBP, CHF) | Extend bank currency validation, FX-rate representation, and conversion in `server/services/reconcile.ts`. |
+| Multi-user access | WAL and write coordination are not enabled; evaluate them or migrate to PostgreSQL if concurrent use is required. |
+| Audit compliance export | Use `import_runs.errors_json` and imported-row provenance (`source_file`, `source_row`, `import_run_id`). |
+| Configurable reconciliation rules | Matching priorities currently live in `server/services/reconcile.ts`; they could be extracted without changing the API contract. |
+| Corrected invoice re-upload | Current status/date conflict rules apply. Changed invoices release linked records and matches back to the reconciliation pool. |
 
 ## 6. Security and Data Sovereignty
 
-The Express server binds to `127.0.0.1` only. No outbound HTTP calls are made by any part of the application. The dependency tree contains only `express`, `better-sqlite3`, `cors`, and dev tooling. Files are read into memory as a Buffer, processed, and discarded. No temporary files are written to disk. All queries use parameterized prepared statements. Every field is validated in the parser before reaching the service layer, and database CHECK constraints provide a second line of defense. Schema validation at the route level prevents wrong-file-type uploads from corrupting the wrong table.
+Uploads are held in memory and stored data remains in the local SQLite database; the app makes no outbound HTTP calls. Runtime dependencies are `express`, `better-sqlite3`, `multer`, `react`, and `react-dom`. SQL uses prepared statements and bound values; dynamic sort columns are selected from allowlists. Parsers validate required fields and formats, while database `CHECK` constraints cover selected enums.
+
+The Express server calls `app.listen(PORT)` without an explicit host, and the API has no authentication. It is therefore not guaranteed to be loopback-only and should not be exposed to untrusted networks.

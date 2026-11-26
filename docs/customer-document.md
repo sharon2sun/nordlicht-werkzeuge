@@ -1,5 +1,5 @@
 # Customer Document — Nordlicht Werkzeuge GmbH
-## Data Import Engine v1.0
+## Data Import Engine v1
 
 ---
 
@@ -7,15 +7,15 @@
 
 The engine was built to solve a specific, high-friction problem: migrating six heterogeneous data sources — customer and vendor master data, historical and incremental invoices, bank transactions, chart of accounts, and daily FX rates — from a 15-year-old system into a new SQLite-backed platform, without data loss, without duplication, and without sending a single byte of sensitive financial data to any external service.
 
-### Key capabilities delivered in v1.0:
+### Key capabilities delivered in v1
 
 - **One-click import** through a lightweight web UI — no command-line, no scripts, no database administration required.
-- **Idempotent by design** — every file is SHA-256 hashed; re-importing the same file updates only what changed, never creates duplicates.
-- **Full traceability** — every database record carries its source filename and line number; auditors can trace any invoice back to the exact row in the original CSV.
+- **Idempotent by design** — every file is SHA-256 hashed; an identical file that was already imported is skipped, while changed records in a different file follow entity-specific update rules.
+- **Full traceability** — every imported data row stores its source filename and line number, so auditors can trace invoices back to the original CSV.
 - **Intelligent bank reconciliation** — the engine parses non-standard payment references, matches transactions to invoices by invoice number, IBAN, or amount/date heuristics, and flags unmatched items for human review.
-- **Local-only processing** — all parsing, validation, and storage happens on-premises. No data leaves the machine.
+- **No third-party processing** — parsing, validation, and storage use the local application and SQLite database; no external service is called.
 
-The v1.0 engine is the first step in Nordlicht's broader digital transformation roadmap. Future phases will build automated reporting and real-time dashboarding on top of the clean, validated data foundation now in place.
+The v1 engine is the first step in Nordlicht's broader digital transformation roadmap. Future phases will build automated reporting and real-time dashboarding on top of the clean, validated data foundation now in place.
 
 ---
 
@@ -31,23 +31,31 @@ A: Nothing silently fails. Every rejected row is logged with its filename, line 
 
 **Q: How do you prevent duplicate invoices when the same file is uploaded twice?**
 
-A: The engine computes a SHA-256 hash of every uploaded file. If the hash matches a previous import, the system performs an idempotent upsert: existing records are updated in place, and no new rows are created. For incremental delta files, updated invoices (e.g., status changed from *open* to *corrected*) are cleanly overwritten.
+A: The engine computes a SHA-256 hash for each file. An identical file that was already imported is skipped. A different file is applied using each entity's record key; invoice updates follow status and date conflict rules, and ambiguous same-date corrections are flagged for review.
+
+**Q: Does the order of uploading files for the same data type matter?**
+
+A: It can; there is no general order-independence guarantee. Upload one file at a time. A later file can replace changed records with the same entity key. For invoices, a stored *corrected* record cannot be overwritten by an *open* record, and corrected versions are compared by invoice date; changed *open* versions can still overwrite each other.
 
 **Q: Is the original source recorded for imported data?**
 
-A: Yes. Every imported record stores its source filename and row number for audit purposes. Reconciliation lists show this provenance alongside invoices and bank transactions.
+A: Yes. Every imported data row stores its source filename and row number. The unmatched-transaction and unpaid-invoice lists show this provenance; the matched list shows the match details and explanation.
+
+**Q: Can a reviewer confirm a match manually?**
+
+A: Yes. For eligible records, a reviewer can start from either the unmatched-transactions list or the unpaid-invoices list. They can match one transaction to one or more invoices, or one invoice to one or more transactions. A human-readable comment is required and saved with each match.
 
 **Q: Is our financial data sent to any external API or cloud service?**
 
-A: No. The entire pipeline — parsing, validation, currency conversion, reconciliation, and storage — runs locally on the machine where the UI is accessed. There is zero network egress of customer data.
+A: The application makes no outbound calls to cloud services or third-party APIs; data is processed and stored in its local SQLite database. The API has no built-in authentication, so it should not be exposed to untrusted networks.
 
 **Q: What about bank transactions in USD? How are they handled?**
 
-A: The engine loads daily USD-EUR FX rates from a provided rate table. Each USD transaction is converted to EUR at the rate effective on its transaction date. If no rate exists for that date, the transaction is flagged for manual review rather than silently approximated.
+A: The engine loads daily USD-EUR FX rates from a provided rate table and uses the rate for the transaction's booking date. If no rate exists, amount/date matching is unavailable, but reference or IBAN matching can still succeed; otherwise the item is flagged for review.
 
 **Q: What does a typical import session look like for a finance team member?**
 
-A: Three steps. (1) Open the Import page in a browser. (2) Drag and drop one or more files. (3) Read the result summary: rows loaded, rows rejected, rows updated from a previous import. If anything was rejected, click the error list to see exactly which line in which file needs fixing. No training required beyond that.
+A: Three steps. (1) Open the Import page in a browser. (2) Choose one file for an entity at a time; repeat the upload for additional files. (3) Read the result summary: rows loaded, rows rejected, rows updated from a previous import. If anything was rejected, click the error list to see exactly which line in which file needs fixing. No training required beyond that.
 
 **Q: How long does a full migration take?**
 

@@ -67,7 +67,7 @@ export default function Import() {
   );
 }
 
-/** Overall state of a step from its latest upload(s). */
+/** Overall state of a step from its latest upload. */
 function stepStatus(results: ImportResult[]): ImportResult['status'] | null {
   if (results.length === 0) return null;
   if (results.some((r) => r.status === 'failed')) return 'failed';
@@ -130,21 +130,21 @@ function StepCard(props: {
   );
 }
 
-/** The invoice ordering rule, in plain words, so a reviewer can read the behaviour before testing it. */
+/** Explain how repeated single-file invoice imports resolve versions. */
 function OrderRule() {
   return (
     <details className="mt-3 max-w-prose rounded border border-line bg-white text-sm">
-      <summary className="cursor-pointer px-4 py-2 font-medium">How invoice files are ordered</summary>
+      <summary className="cursor-pointer px-4 py-2 font-medium">How repeated invoice imports are handled</summary>
       <div className="space-y-2 border-t border-line px-4 py-3 text-muted">
         <p>
-          Upload order is not trusted. Each invoice file is read as a snapshot, so the result is the same whichever
-          file you upload first.
+          Select one invoice file per upload. If you have more files, upload them one at a time. For an invoice
+          number already in the database, the incoming row is evaluated against the stored version:
         </p>
         <ul className="list-disc space-y-1 pl-5">
           <li>An <span className="font-mono">open</span> record that arrives after a <span className="font-mono">corrected</span> record for the same invoice number is rejected.</li>
           <li>Two <span className="font-mono">corrected</span> records with different invoice dates: the later date wins and overwrites.</li>
           <li>Two <span className="font-mono">corrected</span> records with the same invoice date: the stored record stays and the invoice is flagged for manual review, unless every field is identical, in which case nothing happens.</li>
-          <li>An <span className="font-mono">open</span> record that arrives after another <span className="font-mono">open</span> record overwrites it.</li>
+          <li>A changed <span className="font-mono">open</span> record overwrites a stored <span className="font-mono">open</span> record, so upload order can affect which open version is kept.</li>
         </ul>
       </div>
     </details>
