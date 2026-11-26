@@ -85,3 +85,19 @@ BC uses the **server's regional settings** or an explicit `Data Exchange Framewo
 None of these systems have a built-in "ambiguous number" review queue. The implicit design philosophy is: *if the number is ambiguous, the file is malformed, and the user must fix the source.* SAP and DATEV in particular treat this as a data quality issue, not a parsing problem. The concept of flagging a value for manual review because both locale interpretations are numerically plausible does not exist in current ERP products — it would be a novel feature.
 
 ---
+
+## Session 7: Debug German Character Corruption in db
+
+**Input to Agent:** After uploading `partners.csv` through the UI, company names containing German umlauts (ä, ö, ü, ß) appeared as mojibake in the database and Trace page. Example: `Müller & Söhne GmbH` displayed like `MÃ¼ller & SÃ¶hne GmbH`.
+
+**Root cause: CSV is being read as Latin-1 (ISO-8859-1) or Windows-1252, not UTF-8.**
+
+**Agent Output:**  The garbled sequence `MÃ¼ller` is the textbook signature of UTF-8 bytes being misinterpreted as Latin-1:
+- `ü` in UTF-8 is the two-byte sequence `0xC3 0xBC`
+- Latin-1 interprets `0xC3` as `Ã` and `0xBC` as `¼` (or `¼` depending on the exact codepage mapping, often rendered as `¼` or a similar glyph)
+- Result: `MÃ¼ller` instead of `Müller`
+
+### Fix
+implement a `decodeText` function
+
+---
