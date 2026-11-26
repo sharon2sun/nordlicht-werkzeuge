@@ -64,5 +64,34 @@ Five buttons instead of one means slightly more UI real estate, but the trade-of
 
 ---
 
+## DECISION-005: Manual Reconciliation Trigger with Incremental Matching
+**Decision:** Reconciliation is **not triggered automatically** after any file upload. The Reconcile page exposes a single **"Run Reconciliation"** button. When clicked, it executes the matching algorithm only on records that are eligible for matching.
 
+To support incremental matching and status tracking, a `reconcile_status` column is added to both `invoices` and `bank_transactions` tables. This column uses a four-state enum stored as TEXT:
+
+- `NULL` — never processed by reconciliation (default for newly imported rows)
+- `pending` — source data changed, eligible for next reconciliation run
+- `success` — successfully matched
+- `error` — could not find a confident match; requires manual review
+
+When a reconciliation match is confirmed (a row is written to the `reconciliations` table), both the invoice and the bank transaction have their `reconcile_status` set to `success`.
+
+When the algorithm cannot confidently match a record, its `reconcile_status` is set to `error` with a reason stored alongside it, flagging it for manual review on the Reconcile page.
+
+On a re-run, the query filters for non `success` candidates.
+
+**Cascade-on-update logic:** When an invoice is updated (e.g. a correction file changes its amount, date, or status), the system must invalidate any existing match involving that invoice. The implementation:
+
+1. Sets the updated invoice's own `reconcile_status` back to `pending`.
+2. Queries the linked reconciliations and bank transaction, set them to `pending` as well.
+4. Deletes the corresponding rows from the `reconciliations` table.
+
+**Alternatives Considered:**
+| Alternative | Why Rejected |
+|---|---|
+| Auto-trigger reconciliation after every successful file upload | Runs on partial data before counterpart data set exists; wastes computation; produces misleading empty or half-complete results |
+| Full rebuild of reconciliations table on every run (delete all, re-match all) | Correct but wasteful; rematches thousands of already-matched rows unnecessarily; does not scale if the dataset grows |
+| No `reconcile_status` flag, instead query `reconciliations` table to find unmatched records | Requires a LEFT JOIN exclusion query on every run; more complex SQL; the flag is a simpler, explicit, and indexable column that also serves as a clear audit signal |
+
+---
 
