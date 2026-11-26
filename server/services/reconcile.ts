@@ -1,0 +1,428 @@
+import type Database from 'better-sqlite3';
+import type {
+  ReconcileOverview,
+  ReconcileStatus,
+  ReviewItem,
+  UnmatchedTransaction,
+  UnpaidInvoice,
+} from '../types';
+
+interface InvoiceCandidate {
+  invoice_no: string;
+  partner_no: string;
+  invoice_date: string;
+  due_date: string | null;
+  currency: string;
+  gross_cents: number;
+  partner_iban: string | null;
+  source_file: string;
+  source_row: number;
+}
+
+interface TransactionCandidate {
+  tx_id: string;
+  booking_date: string;
+  amount_cents: number;
+  currency: string;
+  amount_eur_cents: number | null;
+  fx_rate: number | null;
+  counterparty_name: string | null;
+  counterparty_iban: string | null;
+  reference: string | null;
+  source_file: string;
+  source_row: number;
+}
+
+interface CandidateWithEur extends TransactionCandidate {
+  eurCents: number | null;
+}
+
+const source = (file: string, row: number) => ({ file, row });
+
+export function getReconcileOverview(db: Database.Database): ReconcileOverview {
+  const bankTransactions = (db.prepare('SELECT COUNT(*) AS count FROM bank_transactions').get() as { count: number }).count;
+  const invoiceCount = (db.prepare('SELECT COUNT(*) AS count FROM invoices').get() as { count: number }).count;
+  const matched = Number(
+    (db.prepare(`SELECT COUNT(DISTINCT tx_id) AS count FROM reconciliations WHERE status='matched'`).get() as { count: number }).count,
+  );
+
+  const reviewItems: ReviewItem[] = [];
+  const invoiceReviews = db.prepare(
+    `SELECT invoice_no, review_reason, source_file, source_row
+     FROM invoices WHERE needs_review=1 ORDER BY invoice_no`,
+  ).all() as Array<{ invoice_no: string; review_reason: string | null; source_file: string; source_row: number }>;
+  for (const invoice of invoiceReviews) {
+    reviewItems.push({
+      kind: 'invoice_conflict',
+      entity: 'invoice',
+      key: invoice.invoice_no,
+      reason: invoice.review_reason ?? 'Conflicting invoice data requires manual review.',
+      source: source(invoice.source_file, invoice.source_row),
+    });
+  }
+
+  const invoiceErrors = db.prepare(
+    `SELECT invoice_no, reconcile_reason, source_file, source_row
+     FROM invoices WHERE reconcile_status='error' ORDER BY invoice_no`,
+  ).all() as Array<{ invoice_no: string; reconcile_reason: string | null; source_file: string; source_row: number }>;
+  for (const invoice of invoiceErrors) {
+    reviewItems.push({
+      kind: 'weak_match',
+      entity: 'invoice',
+      key: invoice.invoice_no,
+      reason: invoice.reconcile_reason ?? 'No confident bank transaction match was found.',
+      source: source(invoice.source_file, invoice.source_row),
+    });
+  }
+
+  const transactionErrors = db.prepare(
+    `SELECT tx_id, reconcile_reason, source_file, source_row
+     FROM bank_transactions WHERE reconcile_status='error' ORDER BY tx_id`,
+  ).all() as Array<{ tx_id: string; reconcile_reason: string | null; source_file: string; source_row: number }>;
+  for (const transaction of transactionErrors) {
+    reviewItems.push({
+      kind: 'weak_match',
+      entity: 'transaction',
+      key: transaction.tx_id,
+      reason: transaction.reconcile_reason ?? 'No confident invoice match was found.',
+      source: source(transaction.source_file, transaction.source_row),
+    });
+  }
+
+  const unmatchedTransactions = db.prepare(
+    `SELECT tx_id AS txId, booking_date AS bookingDate, amount_cents AS amountCents,
+            currency, counterparty_name AS counterparty, counterparty_iban AS iban,
+            reference, source_file AS sourceFile, source_row AS sourceRow,
+            reconcile_status AS reconcileStatus, reconcile_reason AS reconcileReason
+     FROM bank_transactions WHERE reconcile_status IS NOT 'success'
+     ORDER BY booking_date, tx_id`,
+  ).all() as Array<{
+    txId: string;
+    bookingDate: string;
+    amountCents: number;
+    currency: string;
+    counterparty: string | null;
+    iban: string | null;
+    reference: string | null;
+    sourceFile: string;
+    sourceRow: number;
+    reconcileStatus: ReconcileStatus | null;
+    reconcileReason: string | null;
+  }>;
+
+  const unpaidInvoices = db.prepare(
+    `SELECT invoice_no AS invoiceNo, partner_no AS partnerNo, invoice_date AS invoiceDate,
+            due_date AS dueDate, gross_cents AS amountCents, currency, status,
+            source_file AS sourceFile, source_row AS sourceRow,
+            reconcile_status AS reconcileStatus, reconcile_reason AS reconcileReason,
+            needs_review AS needsReview, review_reason AS reviewReason
+     FROM invoices WHERE reconcile_status IS NOT 'success'
+     ORDER BY COALESCE(due_date, invoice_date), invoice_no`,
+  ).all() as Array<{
+    invoiceNo: string;
+    partnerNo: string;
+    invoiceDate: string;
+    dueDate: string | null;
+    amountCents: number;
+    currency: string;
+    status: 'open' | 'corrected';
+    sourceFile: string;
+    sourceRow: number;
+    reconcileStatus: ReconcileStatus | null;
+    reconcileReason: string | null;
+    needsReview: number;
+    reviewReason: string | null;
+  }>;
+
+  const summary = {
+    bankTransactions,
+    invoices: invoiceCount,
+    matched,
+    needsReview: reviewItems.length,
+  };
+
+  return {
+    summary,
+    reviewItems,
+    unmatchedTransactions: unmatchedTransactions.map(({ sourceFile, sourceRow, ...row }) => ({
+      ...row,
+      source: source(sourceFile, sourceRow),
+    })) as UnmatchedTransaction[],
+    unpaidInvoices: unpaidInvoices.map(({ sourceFile, sourceRow, needsReview, ...row }) => ({
+      ...row,
+      needsReview: needsReview === 1,
+      source: source(sourceFile, sourceRow),
+    })) as UnpaidInvoice[],
+  };
+}
+
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function referenceContainsInvoice(reference: string | null, invoiceNo: string): boolean {
+  if (!reference) return false;
+  return new RegExp(`(^|[^A-Za-z0-9])${escapeRegex(invoiceNo)}(?![A-Za-z0-9])`).test(reference);
+}
+
+function daysBetween(left: string, right: string): number {
+  const leftTime = Date.parse(`${left}T00:00:00Z`);
+  const rightTime = Date.parse(`${right}T00:00:00Z`);
+  if (!Number.isFinite(leftTime) || !Number.isFinite(rightTime)) return Number.POSITIVE_INFINITY;
+  return Math.abs(leftTime - rightTime) / 86_400_000;
+}
+
+function amountMatches(transaction: CandidateWithEur, invoice: InvoiceCandidate): boolean {
+  if (transaction.currency === invoice.currency && transaction.amount_cents === invoice.gross_cents) return true;
+  return invoice.currency === 'EUR' && transaction.eurCents !== null && transaction.eurCents === invoice.gross_cents;
+}
+
+function resolveEurAmount(db: Database.Database, transaction: TransactionCandidate): number | null {
+  if (transaction.currency === 'EUR') return transaction.amount_cents;
+  if (transaction.currency !== 'USD') return transaction.amount_eur_cents;
+  if (transaction.amount_eur_cents !== null) return transaction.amount_eur_cents;
+
+  const rate = db.prepare(
+    `SELECT rate FROM fx_rates WHERE rate_date=? AND currency='USD'`,
+  ).get(transaction.booking_date) as { rate: number } | undefined;
+  if (!rate) return null;
+
+  const eurCents = Math.round(transaction.amount_cents / rate.rate);
+  db.prepare(
+    `UPDATE bank_transactions SET amount_eur_cents=?, fx_rate=? WHERE tx_id=?`,
+  ).run(eurCents, rate.rate, transaction.tx_id);
+  return eurCents;
+}
+
+export function runReconciliation(db: Database.Database): ReconcileOverview {
+  const run = db.transaction(() => {
+    db.prepare(
+      `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL
+       WHERE invoice_no IN (SELECT invoice_no FROM reconciliations WHERE status='matched')`,
+    ).run();
+    db.prepare(
+      `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL
+       WHERE tx_id IN (SELECT tx_id FROM reconciliations WHERE status='matched')`,
+    ).run();
+
+    const invoices = db.prepare(
+      `SELECT i.invoice_no, i.partner_no, i.invoice_date, i.due_date, i.currency,
+              i.gross_cents, p.iban AS partner_iban,
+              i.source_file, i.source_row
+       FROM invoices i LEFT JOIN partners p ON p.partner_no=i.partner_no
+       WHERE i.reconcile_status IS NOT 'success' AND i.needs_review=0
+         AND i.status IN ('open','corrected')
+       ORDER BY i.invoice_date, i.invoice_no`,
+    ).all() as InvoiceCandidate[];
+    const transactions = db.prepare(
+      `SELECT tx_id, booking_date, amount_cents, currency, amount_eur_cents, fx_rate,
+              counterparty_name, counterparty_iban, reference, source_file, source_row
+       FROM bank_transactions WHERE reconcile_status IS NOT 'success'
+       ORDER BY booking_date, tx_id`,
+    ).all() as TransactionCandidate[];
+
+    const txCandidates: CandidateWithEur[] = transactions.map((transaction) => ({
+      ...transaction,
+      eurCents: resolveEurAmount(db, transaction),
+    }));
+    const availableInvoices = new Map(invoices.map((invoice) => [invoice.invoice_no, invoice]));
+    const unassignedTransactions = new Map(txCandidates.map((transaction) => [transaction.tx_id, transaction]));
+    const issues = new Map<string, string>();
+    const insertMatch = db.prepare(
+      `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
+       VALUES (?, ?, ?, 'matched', ?)`,
+    );
+    const setInvoiceSuccess = db.prepare(
+      `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL WHERE invoice_no=?`,
+    );
+    const setTransactionSuccess = db.prepare(
+      `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL WHERE tx_id=?`,
+    );
+    const confirm = (transaction: CandidateWithEur, invoice: InvoiceCandidate, method: 'reference' | 'iban' | 'heuristic', explanation: string) => {
+      insertMatch.run(transaction.tx_id, invoice.invoice_no, method, explanation);
+      setInvoiceSuccess.run(invoice.invoice_no);
+      setTransactionSuccess.run(transaction.tx_id);
+      unassignedTransactions.delete(transaction.tx_id);
+      availableInvoices.delete(invoice.invoice_no);
+      issues.delete(transaction.tx_id);
+    };
+
+    for (const transaction of txCandidates) {
+      const candidates = [...availableInvoices.values()].filter((invoice) =>
+        referenceContainsInvoice(transaction.reference, invoice.invoice_no),
+      );
+      if (candidates.length === 1) {
+        const invoice = candidates[0];
+        confirm(transaction, invoice, 'reference', `Invoice number ${invoice.invoice_no} appears in the bank reference.`);
+      } else if (candidates.length > 1) {
+        const exactAmount = candidates.filter((invoice) => amountMatches(transaction, invoice));
+        if (exactAmount.length === 1) {
+          const invoice = exactAmount[0];
+          confirm(transaction, invoice, 'reference', `Invoice number ${invoice.invoice_no} appears in the bank reference and its amount matches.`);
+        } else {
+          issues.set(transaction.tx_id, 'The bank reference contains multiple eligible invoice numbers, so the match is ambiguous.');
+        }
+      }
+    }
+
+    for (const transaction of [...unassignedTransactions.values()]) {
+      if (!transaction.counterparty_iban) continue;
+      const candidates = [...availableInvoices.values()].filter(
+        (invoice) => invoice.partner_iban === transaction.counterparty_iban,
+      );
+      const exactAmount = candidates.filter((invoice) => amountMatches(transaction, invoice));
+      const selected = candidates.length === 1 ? candidates[0] : exactAmount.length === 1 ? exactAmount[0] : undefined;
+      if (selected) {
+        confirm(
+          transaction,
+          selected,
+          'iban',
+          `Counterparty IBAN matches partner ${selected.partner_no}${candidates.length > 1 ? ' and the amount identifies the invoice' : ''}.`,
+        );
+      } else if (candidates.length > 1) {
+        issues.set(transaction.tx_id, 'Several eligible invoices belong to the IBAN-matched partner.');
+      }
+    }
+
+    for (const transaction of [...unassignedTransactions.values()]) {
+      const candidates = [...availableInvoices.values()].filter((invoice) => {
+        const date = invoice.due_date ?? invoice.invoice_date;
+        return invoice.currency === 'EUR'
+          && amountMatches(transaction, invoice)
+          && daysBetween(transaction.booking_date, date) <= 3;
+      });
+      if (candidates.length === 1) {
+        const invoice = candidates[0];
+        confirm(
+          transaction,
+          invoice,
+          'heuristic',
+          `EUR amount matches and booking date is within 3 days of the invoice ${invoice.due_date ? 'due date' : 'date'}.`,
+        );
+      } else if (candidates.length > 1) {
+        issues.set(transaction.tx_id, 'More than one invoice has the same amount within the date window.');
+      }
+    }
+
+    const setTransactionError = db.prepare(
+      `UPDATE bank_transactions SET reconcile_status='error', reconcile_reason=? WHERE tx_id=?`,
+    );
+    for (const transaction of unassignedTransactions.values()) {
+      const reason = issues.get(transaction.tx_id)
+        ?? (transaction.currency === 'USD' && transaction.eurCents === null
+          ? `No USD/EUR rate is available for booking date ${transaction.booking_date}; amount/date matching could not be evaluated.`
+          : 'No confident invoice match was found by reference, IBAN, or amount/date.');
+      setTransactionError.run(reason, transaction.tx_id);
+    }
+
+    const setInvoiceError = db.prepare(
+      `UPDATE invoices SET reconcile_status='error', reconcile_reason=? WHERE invoice_no=?`,
+    );
+    for (const invoice of availableInvoices.values()) {
+      setInvoiceError.run('No confident bank transaction match was found.', invoice.invoice_no);
+    }
+
+  });
+  run();
+  return getReconcileOverview(db);
+}
+
+export class ReconcileRequestError extends Error {
+  constructor(message: string, readonly statusCode: number = 400) {
+    super(message);
+    this.name = 'ReconcileRequestError';
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function confirmManualReconciliation(db: Database.Database, input: unknown): ReconcileOverview {
+  if (!isRecord(input)) throw new ReconcileRequestError('A confirmation payload is required.');
+
+  const rawTxIds = input.txIds;
+  const rawInvoiceNos = input.invoiceNos;
+  const explanation = typeof input.explanation === 'string' ? input.explanation.trim() : '';
+  if (!Array.isArray(rawTxIds) || rawTxIds.length === 0) {
+    throw new ReconcileRequestError('Select at least one bank transaction.');
+  }
+  if (!Array.isArray(rawInvoiceNos) || rawInvoiceNos.length === 0) {
+    throw new ReconcileRequestError('Select at least one invoice.');
+  }
+  if (!rawTxIds.every((txId) => typeof txId === 'string' && txId.trim())) {
+    throw new ReconcileRequestError('Transaction IDs must be non-empty strings.');
+  }
+  if (!rawInvoiceNos.every((invoiceNo) => typeof invoiceNo === 'string' && invoiceNo.trim())) {
+    throw new ReconcileRequestError('Invoice numbers must be non-empty strings.');
+  }
+  const txIds = rawTxIds.map((txId: string) => txId.trim());
+  const invoiceNos = rawInvoiceNos.map((invoiceNo: string) => invoiceNo.trim());
+  if (!((txIds.length === 1 && invoiceNos.length >= 1) || (invoiceNos.length === 1 && txIds.length >= 1))) {
+    throw new ReconcileRequestError('Select one transaction with one or more invoices, or one invoice with one or more transactions.');
+  }
+  if (new Set(txIds).size !== txIds.length) {
+    throw new ReconcileRequestError('A transaction can only be selected once.');
+  }
+  if (new Set(invoiceNos).size !== invoiceNos.length) {
+    throw new ReconcileRequestError('An invoice can only be selected once.');
+  }
+  if (!explanation) throw new ReconcileRequestError('Enter an explanation for this manual match.');
+  if (explanation.length > 2000) throw new ReconcileRequestError('The explanation must be 2000 characters or fewer.');
+
+  const confirm = db.transaction(() => {
+    const transactionRows = db.prepare(
+      `SELECT tx_id FROM bank_transactions
+       WHERE tx_id IN (${txIds.map(() => '?').join(',')})
+         AND reconcile_status IS NOT 'success'`,
+    ).all(...txIds) as Array<{ tx_id: string }>;
+    if (transactionRows.length !== txIds.length) {
+      throw new ReconcileRequestError('One or more selected transactions are missing or already matched.', 409);
+    }
+
+    const invoiceRows = db.prepare(
+      `SELECT invoice_no FROM invoices
+       WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})
+         AND reconcile_status IS NOT 'success' AND needs_review=0
+         AND status IN ('open','corrected')`,
+    ).all(...invoiceNos) as Array<{ invoice_no: string }>;
+    if (invoiceRows.length !== invoiceNos.length) {
+      throw new ReconcileRequestError('One or more selected invoices are missing, conflicted, or already matched.', 409);
+    }
+
+    const alreadyMatchedTx = db.prepare(
+      `SELECT 1 FROM reconciliations
+       WHERE tx_id IN (${txIds.map(() => '?').join(',')}) AND status='matched' LIMIT 1`,
+    ).get(...txIds);
+    if (alreadyMatchedTx) {
+      throw new ReconcileRequestError('A selected bank transaction already has a confirmed match.', 409);
+    }
+    const alreadyMatchedInvoice = db.prepare(
+      `SELECT invoice_no FROM reconciliations
+       WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})
+         AND status='matched' LIMIT 1`,
+    ).get(...invoiceNos);
+    if (alreadyMatchedInvoice) {
+      throw new ReconcileRequestError('A selected invoice already has a confirmed match.', 409);
+    }
+
+    const insertMatch = db.prepare(
+      `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
+       VALUES (?, ?, 'manual', 'matched', ?)`,
+    );
+    for (const txId of txIds) {
+      for (const invoiceNo of invoiceNos) {
+        insertMatch.run(txId, invoiceNo, explanation);
+      }
+    }
+    db.prepare(
+      `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL
+       WHERE tx_id IN (${txIds.map(() => '?').join(',')})`,
+    ).run(...txIds);
+    db.prepare(
+      `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL
+       WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})`,
+    ).run(...invoiceNos);
+  });
+
+  confirm();
+  return getReconcileOverview(db);
+}
