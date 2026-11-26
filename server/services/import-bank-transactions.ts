@@ -37,8 +37,13 @@ export function importBankTransactions(db: Database.Database, file: UploadedFile
     `UPDATE bank_transactions SET booking_date=@bookingDate, value_date=@valueDate,
             amount_cents=@amountCents, currency=@currency, amount_eur_cents=NULL, fx_rate=NULL,
             counterparty_name=@counterpartyName, counterparty_iban=@counterpartyIban,
+            reconcile_status='pending', reconcile_reason=NULL,
             reference=@reference, import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
      WHERE tx_id=@txId`,
+  );
+  const linkedInvoices = db.prepare('SELECT invoice_no FROM reconciliations WHERE tx_id = ?');
+  const releaseInvoice = db.prepare(
+    `UPDATE invoices SET reconcile_status='pending', reconcile_reason=NULL WHERE invoice_no=?`,
   );
   const deleteReconciliations = db.prepare('DELETE FROM reconciliations WHERE tx_id = ?');
 
@@ -75,6 +80,9 @@ export function importBankTransactions(db: Database.Database, file: UploadedFile
       insert.run(params);
       inserted++;
     } else if (DATA_COLUMNS.some(([column, field]) => existing[column] !== record[field])) {
+      for (const { invoice_no } of linkedInvoices.all(record.txId) as Array<{ invoice_no: string }>) {
+        releaseInvoice.run(invoice_no);
+      }
       deleteReconciliations.run(record.txId);
       update.run(params);
       updated++;

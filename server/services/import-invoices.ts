@@ -33,9 +33,15 @@ export function importInvoices(db: Database.Database, file: UploadedFile, runId:
             due_date=@dueDate, currency=@currency, net_cents=@netCents, vat_rate=@vatRate,
             vat_cents=@vatCents, gross_cents=@grossCents, description=@description, status=@status,
             revision=revision+1, needs_review=0, review_reason=NULL,
+            reconcile_status='pending', reconcile_reason=NULL,
             import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
      WHERE invoice_no=@invoiceNo`,
   );
+  const linkedTransactions = db.prepare('SELECT tx_id FROM reconciliations WHERE invoice_no=?');
+  const releaseTransaction = db.prepare(
+    `UPDATE bank_transactions SET reconcile_status='pending', reconcile_reason=NULL WHERE tx_id=?`,
+  );
+  const deleteReconciliations = db.prepare('DELETE FROM reconciliations WHERE invoice_no=?');
   const flagForReview = db.prepare(
     `UPDATE invoices SET needs_review=1, review_reason=?
      WHERE invoice_no=?`,
@@ -110,6 +116,10 @@ export function importInvoices(db: Database.Database, file: UploadedFile, runId:
 
     const identical = DATA_COLUMNS.every(([column, field]) => existing[column] === record[field]);
     if (!identical) {
+      for (const { tx_id } of linkedTransactions.all(record.invoiceNo) as Array<{ tx_id: string }>) {
+        releaseTransaction.run(tx_id);
+      }
+      deleteReconciliations.run(record.invoiceNo);
       update.run({ ...record, runId, sourceFile: file.fileName, sourceRow: row.line });
       updated++;
     }
