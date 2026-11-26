@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeHeader, parseDate, parseGermanDecimal, parseMoneyToCents, readCsv } from './csv-de';
+import { normalizeHeader, parseDate, parseGermanDecimal, parseMoneyToCents, readCsv } from '../server/parsers/csv-de';
 
 const money = (s: string) => parseMoneyToCents(s);
 
@@ -100,6 +100,16 @@ describe('readCsv', () => {
     const t = readCsv(Buffer.from('date,currency,rate\n2026-01-02,USD,1.0321\n'));
     expect(t.delimiter).toBe(',');
     expect(t.rows[0].cells['rate']).toBe('1.0321');
+  });
+  it('decodes Windows-1252 and UTF-8 German characters without replacement', () => {
+    const text = 'name;city\nMüller;München\n';
+    const windows1252 = readCsv(Buffer.from(text, 'latin1'));
+    const utf8 = readCsv(Buffer.from(text, 'utf8'));
+
+    expect(windows1252.rows[0].cells['name']).toBe('Müller');
+    expect(windows1252.rows[0].cells['city']).toBe('München');
+    expect(utf8.rows[0].cells['name']).toBe('Müller');
+    expect(utf8.rows[0].cells['city']).toBe('München');
   });
   it('reports records with the wrong number of fields instead of guessing', () => {
     const t = readCsv(Buffer.from('a;b;c\n1;2;3\n1;2\n'));

@@ -1,3 +1,5 @@
+import { isUtf8 } from 'node:buffer';
+
 /**
  * German CSV primitives: reading, numbers, dates.
  * Everything here is pure (no I/O, no database). Parsers convert German formats to
@@ -79,6 +81,17 @@ export function parseDate(raw: string): Parsed<string> {
 export const normalizeHeader = (s: string) =>
   s.replace(/^\uFEFF/, '').trim().replace(/^"|"$/g, '').trim().toLowerCase().replace(/[\s\-.]+/g, '_');
 
+/** Decode UTF-8 exports normally and fall back to Windows-1252 for legacy German CSVs. */
+export function decodeText(buffer: Buffer): string {
+  const utf8Bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  const hasUtf8Bom = buffer.subarray(0, 3).equals(utf8Bom);
+  const bytes = hasUtf8Bom ? buffer.subarray(3) : buffer;
+
+  if (isUtf8(bytes)) return bytes.toString('utf8');
+  if (hasUtf8Bom) throw new Error('File has a UTF-8 BOM but contains invalid UTF-8 data.');
+  return new TextDecoder('windows-1252').decode(buffer);
+}
+
 export function detectDelimiter(headerLine: string): string {
   return [';', ',', '\t'].sort((a, b) => headerLine.split(b).length - headerLine.split(a).length)[0];
 }
@@ -96,7 +109,7 @@ export interface CsvTable {
 }
 
 export function readCsv(buffer: Buffer): CsvTable {
-  const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
+  const text = decodeText(buffer);
   const headerLine = text.split(/\r?\n/).find((l) => l.trim() !== '') ?? '';
   const delimiter = detectDelimiter(headerLine);
 

@@ -1,5 +1,6 @@
 import { IMPORT_STEPS, stepOf, type FileKind, type RowError } from '../types';
-import { detectDelimiter, normalizeHeader } from './csv-de';
+import { decodeText, detectDelimiter, normalizeHeader } from './csv-de';
+import { findJsonRecords, isJsonRecord } from './json';
 
 /**
  * Content-based file check. Looks only at the CSV header line or the JSON keys,
@@ -57,22 +58,14 @@ interface Shape {
   problem?: string;
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-
-/** Accepts a top-level array of objects, or an object that wraps one (e.g. {"transactions": [...]}). */
-function findRecords(data: unknown): Record<string, unknown>[] | null {
-  if (Array.isArray(data)) return data.filter(isObject);
-  if (isObject(data)) {
-    for (const v of Object.values(data)) {
-      if (Array.isArray(v) && v.some(isObject)) return v.filter(isObject);
-    }
-  }
-  return null;
-}
-
 function readShape(buffer: Buffer): Shape {
-  const text = buffer.toString('utf8').replace(/^\uFEFF/, '');
   const empty = (format: Shape['format'], problem: string): Shape => ({ format, columns: new Set(), headerRow: 1, problem });
+  let text: string;
+  try {
+    text = decodeText(buffer);
+  } catch (e) {
+    return empty('csv', e instanceof Error ? e.message : String(e));
+  }
 
   if (text.trim() === '') return empty('csv', 'The file is empty.');
 
@@ -84,11 +77,13 @@ function readShape(buffer: Buffer): Shape {
     } catch (e) {
       return empty('json', `Not valid JSON: ${e instanceof Error ? e.message : String(e)}`);
     }
-    const records = findRecords(data);
+    const records = findJsonRecords(data);
     if (!records) return empty('json', 'No list of records found. Expected a JSON array of objects.');
     if (records.length === 0) return empty('json', 'The file contains no records.');
     const columns = new Set<string>();
-    for (const r of records.slice(0, 200)) for (const k of Object.keys(r)) columns.add(normalize(k));
+    const objectRecords = records.filter(isJsonRecord);
+    if (objectRecords.length === 0) return empty('json', 'No list of records found. Expected a JSON array of objects.');
+    for (const r of objectRecords.slice(0, 200)) for (const k of Object.keys(r)) columns.add(normalize(k));
     return { format: 'json', columns, headerRow: 1 };
   }
 
