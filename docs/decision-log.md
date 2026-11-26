@@ -95,3 +95,24 @@ On a re-run, the query filters for non `success` candidates.
 
 ---
 
+## DECISION-006: Single-Locale Assumption for Numeric Parsing — No Mixed-Format Handling in v1
+
+**Decision:** **v1 assumes a clean, single-locale-per-file model. No mixed-format detection is implemented.**
+
+Specific rules:
+
+1. **Invoice CSV files** are **always** parsed with German numeric conventions: `.` as thousands separator, `,` as decimal separator (e.g. `8.269,69` → `8269.69`). The Import UI displays a persistent hint next to the Invoices upload button: *"Invoice CSV: use German number format (e.g. 1.234,56)."* This is an informational label, not a validator — the parser will not attempt to auto-detect or fall back to English format.
+
+2. **Bank transaction JSON** is **always** parsed with English numeric conventions: `.` as decimal separator, `,` as thousands separator (e.g. `1234.56`). No UI hint is shown for the Bank Transactions upload button, because the JSON format is already standardized and the user has no control over its numeric representation.
+
+3. **No format auto-detection.** The parser for each entity type uses exactly one numeric strategy. If a file contains mixed conventions (e.g. one row uses `1.234,56` and another uses `1234.56` in the same invoice CSV column), the second row will fail parsing and be reported as a validation error. This is acceptable for v1.0 given the known source system's consistent output.
+
+### Future Considerations
+
+A future version may implement **dual-format numeric parsing** with the following design:
+
+- The parser attempts German-format parsing first; if the result looks implausible (e.g. an amount of `8.269,69` parsed as German gives `8269.69`, but the same string parsed as English would give `8.269` with a trailing non-numeric token), it falls back to English-format parsing.
+- **Ambiguous values** — where both parsing strategies produce a plausible numeric result (e.g. `1.234` could be `1234` in English or `1.234` in German, both within a normal amount range) — are flagged with a `numeric_ambiguity` marker and routed to a **manual review queue** in the UI. The user sees the raw string, both parsed interpretations, and chooses which is correct.
+- This dual-format + ambiguity-flagging approach would be registered as a new decision when implemented, and would require a `numeric_review_queue` table or equivalent UI state.
+
+---
