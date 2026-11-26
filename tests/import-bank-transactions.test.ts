@@ -125,8 +125,17 @@ describe('bank transaction import', () => {
     expect(changed.inserted).toBe(0);
     expect(changed.updated).toBe(1);
     expect(
-      db.prepare('SELECT amount_cents, amount_eur_cents, fx_rate, source_file FROM bank_transactions WHERE tx_id=?').get('TX000001'),
-    ).toEqual({ amount_cents: 15000, amount_eur_cents: null, fx_rate: null, source_file: 'update.json' });
+      db.prepare('SELECT amount_cents, amount_eur_cents, fx_rate, source_file, reconcile_status FROM bank_transactions WHERE tx_id=?').get('TX000001'),
+    ).toEqual({
+      amount_cents: 15000,
+      amount_eur_cents: null,
+      fx_rate: null,
+      source_file: 'update.json',
+      reconcile_status: 'pending',
+    });
+    expect(db.prepare('SELECT reconcile_status FROM invoices WHERE invoice_no=?').get('INV-1')).toEqual({
+      reconcile_status: 'pending',
+    });
     expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
   });
 });

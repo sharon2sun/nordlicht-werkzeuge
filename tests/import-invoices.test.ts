@@ -176,4 +176,54 @@ describe('invoice import', () => {
       needs_review: 0,
     });
   });
+
+  it('overwrites an open invoice with a changed open record from another file', () => {
+    openTestDb();
+    importCsv('initial.csv', `${header}\n${invoiceRow('RE-1')}\n`);
+
+    const updated = importCsv(
+      'open-delta.csv',
+      `${header}\n${invoiceRow('RE-1', '16.04.2026', 'open', '10.000,00', '8.500,00')}\n`,
+    );
+
+    expect(updated.updated).toBe(1);
+    expect(db.prepare('SELECT invoice_date, gross_cents, revision FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      invoice_date: '2026-04-16',
+      gross_cents: 1000000,
+      revision: 2,
+    });
+  });
+
+  it('releases a matched transaction when an invoice is changed', () => {
+    openTestDb();
+    importCsv('initial.csv', `${header}\n${invoiceRow('RE-1')}\n`);
+    const invoice = db.prepare('SELECT import_run_id FROM invoices WHERE invoice_no=?').get('RE-1') as {
+      import_run_id: number;
+    };
+    db.prepare(
+      `INSERT INTO bank_transactions (
+         tx_id, booking_date, amount_cents, currency, import_run_id, source_file, source_row,
+         reconcile_status
+       ) VALUES ('TX-1', '2026-04-15', 984093, 'EUR', ?, 'bank.json', 1, 'success')`,
+    ).run(invoice.import_run_id);
+    db.prepare(`UPDATE invoices SET reconcile_status='success' WHERE invoice_no='RE-1'`).run();
+    db.prepare(
+      `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
+       VALUES ('TX-1', 'RE-1', 'reference', 'matched', 'Invoice reference matched')`,
+    ).run();
+
+    const updated = importCsv(
+      'correction.csv',
+      `${header}\n${invoiceRow('RE-1', '20.04.2026', 'corrected', '10.000,00', '8.500,00')}\n`,
+    );
+
+    expect(updated.updated).toBe(1);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT reconcile_status FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      reconcile_status: 'pending',
+    });
+    expect(db.prepare('SELECT reconcile_status FROM bank_transactions WHERE tx_id=?').get('TX-1')).toEqual({
+      reconcile_status: 'pending',
+    });
+  });
 });
