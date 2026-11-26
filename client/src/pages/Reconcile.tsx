@@ -16,6 +16,7 @@ type Tab = 'transactions' | 'invoices' | 'matched';
 type MatchAnchor =
   | { kind: 'transaction'; transaction: UnmatchedTransaction }
   | { kind: 'invoice'; invoice: UnpaidInvoice };
+type DateOrder = 'asc' | 'desc';
 
 const PAGE_SIZE = 100;
 
@@ -24,9 +25,14 @@ const money = (cents: number, currency: string) =>
 
 const src = (s: SourceRef) => `${s.file}:${s.row}`;
 
-function usePaginatedRows<T>(rows: T[]) {
+function useDatePagination<T>(rows: T[], getDate: (row: T) => string) {
   const [page, setPage] = useState(1);
-  const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const [order, setOrder] = useState<DateOrder>('desc');
+  const sortedRows = rows.slice().sort((a, b) => {
+    const result = getDate(a).localeCompare(getDate(b));
+    return order === 'asc' ? result : -result;
+  });
+  const pageCount = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount);
 
   useEffect(() => {
@@ -34,10 +40,12 @@ function usePaginatedRows<T>(rows: T[]) {
   }, [page, currentPage]);
 
   return {
-    pageRows: rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    pageRows: sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
     page: currentPage,
     pageCount,
-    total: rows.length,
+    total: sortedRows.length,
+    order,
+    setOrder,
     setPage,
   };
 }
@@ -48,7 +56,7 @@ export default function Reconcile() {
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
+  const loadOverview = useCallback(async () => {
     setLoad({ state: 'loading' });
     try {
       const res = await fetch('/api/reconcile');
@@ -75,7 +83,7 @@ export default function Reconcile() {
     }
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void loadOverview(); }, [loadOverview]);
 
   return (
     <section className="space-y-6">
@@ -88,13 +96,6 @@ export default function Reconcile() {
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
-          <button
-            onClick={() => void refresh()}
-            disabled={running}
-            className="rounded border border-line bg-white px-3 py-1.5 text-sm font-medium hover:border-ink disabled:opacity-50"
-          >
-            Refresh
-          </button>
           <button
             onClick={() => void runReconciliation()}
             disabled={running || load.state === 'loading'}
@@ -114,9 +115,15 @@ export default function Reconcile() {
       {load.state === 'loading' && <p className="text-sm text-muted" aria-live="polite">Loading…</p>}
 
       {load.state === 'error' && (
-        <p role="alert" className="rounded bg-reject-tint px-4 py-3 text-sm text-reject">
-          Could not load reconciliation data: {load.message}
-        </p>
+        <div role="alert" className="flex items-center justify-between gap-4 rounded bg-reject-tint px-4 py-3 text-sm text-reject">
+          <span>Could not load reconciliation data: {load.message}</span>
+          <button
+            onClick={() => void loadOverview()}
+            className="shrink-0 rounded border border-reject px-3 py-1.5 font-medium hover:bg-white"
+          >
+            Retry
+          </button>
+        </div>
       )}
 
       {load.state === 'ready' && (
@@ -153,6 +160,8 @@ function Ready({
     { id: 'invoices', label: 'Unpaid invoices', count: data.unpaidInvoices.length },
     { id: 'matched', label: 'Matched', count: data.summary.matchedReconciliations },
   ];
+  const invoiceConflictCount = data.reviewItems.filter((item) => item.kind === 'invoice_conflict').length;
+  const weakMatchCount = data.reviewItems.filter((item) => item.kind === 'weak_match').length;
 
   return (
     <>
@@ -160,7 +169,12 @@ function Ready({
         <Stat label="Total Bank transactions" value={s.bankTransactions} />
         <Stat label="Total invoices" value={s.invoices} />
         <Stat label="Matched" value={s.matched} />
-        <Stat label="Needs a decision" value={s.needsReview} tone={s.needsReview > 0 ? 'warn' : undefined} />
+        <Stat
+          label="Needs a decision"
+          value={s.needsReview}
+          hint={`${invoiceConflictCount} invoice conflicts + ${weakMatchCount} weak matches`}
+          tone={s.needsReview > 0 ? 'warn' : undefined}
+        />
       </dl>
 
       {s.bankTransactions === 0 && (
@@ -210,11 +224,12 @@ function Ready({
   );
 }
 
-function Stat({ label, value, tone }: { label: string; value: number; tone?: 'warn' }) {
+function Stat({ label, value, hint, tone }: { label: string; value: number; hint?: string; tone?: 'warn' }) {
   return (
     <div>
       <dt className="text-muted">{label}</dt>
       <dd className={`num text-lg font-semibold ${tone === 'warn' ? 'text-warn' : ''}`}>{value.toLocaleString('en-US')}</dd>
+      {hint && <dd className="mt-1 text-xs text-muted">{hint}</dd>}
     </div>
   );
 }
@@ -265,6 +280,30 @@ function PaginationControls({
   );
 }
 
+function DateSortControl({
+  label,
+  order,
+  onChange,
+}: {
+  label: string;
+  order: DateOrder;
+  onChange: (order: DateOrder) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-sm">
+      <span className="text-muted">{label}</span>
+      <select
+        value={order}
+        onChange={(event) => onChange(event.target.value === 'asc' ? 'asc' : 'desc')}
+        className="rounded border border-line bg-white px-2 py-1.5"
+      >
+        <option value="desc">Descending (newest first)</option>
+        <option value="asc">Ascending (oldest first)</option>
+      </select>
+    </label>
+  );
+}
+
 type MatchedLoad =
   | { state: 'loading' }
   | { state: 'error'; message: string }
@@ -272,7 +311,8 @@ type MatchedLoad =
 
 function MatchedTab() {
   const [load, setLoad] = useState<MatchedLoad>({ state: 'loading' });
-  const pagination = usePaginatedRows(load.state === 'ready' ? load.rows : []);
+  const rows = load.state === 'ready' ? load.rows : [];
+  const pagination = useDatePagination(rows, (match) => match.createdAt);
 
   useEffect(() => {
     let active = true;
@@ -298,6 +338,14 @@ function MatchedTab() {
 
   return (
     <>
+      <DateSortControl
+        label="Sort by matched date"
+        order={pagination.order}
+        onChange={(order) => {
+          pagination.setOrder(order);
+          pagination.setPage(1);
+        }}
+      />
       <Table head={['Transaction', 'Booking date', 'Transaction amount', 'Counterparty', 'Invoice', 'Invoice date', 'Invoice amount', 'Method', 'Explanation', 'Matched at']}>
         {pagination.pageRows.map((match) => (
           <tr key={match.id} className="align-top">
@@ -500,10 +548,18 @@ function TransactionTable({
   rows: UnmatchedTransaction[];
   onMatch: (transaction: UnmatchedTransaction) => void;
 }) {
-  const pagination = usePaginatedRows(rows);
+  const pagination = useDatePagination(rows, (transaction) => transaction.bookingDate);
   if (rows.length === 0) return <Empty>Every bank transaction has a match.</Empty>;
   return (
     <>
+      <DateSortControl
+        label="Sort by booking date"
+        order={pagination.order}
+        onChange={(order) => {
+          pagination.setOrder(order);
+          pagination.setPage(1);
+        }}
+      />
       <Table head={['Action', 'Date', 'Amount', 'Counterparty', 'IBAN', 'Reference', 'Status / note', 'Source']}>
         {pagination.pageRows.map((t) => (
           <tr key={t.txId} className="align-top">
@@ -543,10 +599,18 @@ function InvoiceTable({
   rows: UnpaidInvoice[];
   onMatch: (invoice: UnpaidInvoice) => void;
 }) {
-  const pagination = usePaginatedRows(rows);
+  const pagination = useDatePagination(rows, (invoice) => invoice.invoiceDate);
   if (rows.length === 0) return <Empty>No unpaid invoices.</Empty>;
   return (
     <>
+      <DateSortControl
+        label="Sort by invoice date"
+        order={pagination.order}
+        onChange={(order) => {
+          pagination.setOrder(order);
+          pagination.setPage(1);
+        }}
+      />
       <Table head={['Action', 'Invoice', 'Partner', 'Invoice date', 'Due', 'Amount', 'Status', 'Reconciliation', 'Source']}>
         {pagination.pageRows.map((v) => (
           <tr key={v.invoiceNo} className="align-top">
