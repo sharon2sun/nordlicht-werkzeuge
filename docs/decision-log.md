@@ -76,7 +76,7 @@ To support incremental matching and status tracking, a `reconcile_status` column
 
 When a reconciliation match is confirmed (a row is written to the `reconciliations` table), both the invoice and the bank transaction have their `reconcile_status` set to `success`.
 
-When the algorithm cannot confidently match a record, its `reconcile_status` is set to `error` with a reason stored alongside it, flagging it for manual review on the Reconcile page.
+When the algorithm cannot confidently match a record, its `reconcile_status` is set to `error` and the reason is stored in `reconcile_reason`, flagging it for manual review on the Reconcile page.
 
 On a re-run, the query filters for non `success` candidates.
 

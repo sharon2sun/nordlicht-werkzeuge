@@ -64,7 +64,7 @@ Each parser also validates file structure against the expected schema for that e
 
 Reconciliation is never triggered automatically after a file upload. The Reconcile page exposes a single "Run Reconciliation" button. The user clicks it when both data sets are ready. This prevents wasted computation and misleading partial results during incremental uploads.
 
-Both `invoices` and `bank_transactions` carry a `reconcile_status` column with four states: `NULL` (never processed), `'pending'` (eligible for matching), `'success'` (matched), `'error'` (attempted but no confident match found). On each run, only records with status `NULL`, `'pending'`, or `'error'` are candidates. Records with `'success'` are skipped entirely.
+Both `invoices` and `bank_transactions` carry a `reconcile_status` column with four states: `NULL` (never processed), `'pending'` (eligible for matching), `'success'` (matched), `'error'` (attempted but no confident match found). A `reconcile_reason` column stores the explanation when a record is marked `error`. On each run, only records with status `NULL`, `'pending'`, or `'error'` are candidates. Records with `'success'` are skipped entirely.
 
 Matching priority is deterministic and fully auditable, with no AI or ML:
 
@@ -83,9 +83,9 @@ A single malformed row never aborts the entire file import. Each row is parsed a
 
 ## 4. Database Schema Summary
 
-The schema consists of 7 tables: `partners`, `accounts`, `invoices`, `bank_transactions`, `reconciliations`, `import_runs`, and `fx_rates`. Full DDL is in `migrations/001_init.sql`.
+The schema consists of 7 tables: `partners`, `accounts`, `invoices`, `bank_transactions`, `reconciliations`, `import_runs`, and `fx_rates`. The full DDL is in `migrations/001_init.sql`.
 
-Every data table carries `source_file`, `source_line`, and `batch_no` for traceability. The `invoices` and `bank_transactions` tables additionally carry `reconcile_status` (NULL, pending, success, error). The `import_runs` table stores `file_hash_sha256`, `batch_no`, row counts, and `errors_json`.
+Every data table carries `source_file`, `source_line`, and `batch_no` for traceability. The `invoices` and `bank_transactions` tables additionally carry `reconcile_status` (NULL, pending, success, error) and `reconcile_reason`. The `import_runs` table stores `file_hash_sha256`, `batch_no`, row counts, and `errors_json`.
 
 This design creates an unbreakable provenance chain: any database record can be traced to the exact source file, line number, and import batch. The Trace UI queries this chain and presents it as a breadcrumb.
 

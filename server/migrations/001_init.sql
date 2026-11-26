@@ -82,11 +82,14 @@ CREATE TABLE invoices (
   -- invoice date cannot be ordered: the stored row is kept and flagged for a human.
   needs_review  INTEGER NOT NULL DEFAULT 0 CHECK (needs_review IN (0,1)),
   review_reason TEXT,
+  reconcile_status TEXT CHECK (reconcile_status IS NULL OR reconcile_status IN ('pending','success','error')),
+  reconcile_reason TEXT,
   import_run_id INTEGER NOT NULL REFERENCES import_runs(id), -- run that last wrote the row
   source_file   TEXT    NOT NULL,
   source_row    INTEGER NOT NULL
 );
 CREATE INDEX idx_invoices_partner ON invoices(partner_no);
+CREATE INDEX idx_invoices_reconcile_status ON invoices(reconcile_status);
 
 -- 5. bank_transactions -------------------------------------------------------
 -- Source keys: id, booking_date, value_date, amount, currency, counterparty_name, counterparty_iban, reference
@@ -101,11 +104,14 @@ CREATE TABLE bank_transactions (
   counterparty_name TEXT,
   counterparty_iban TEXT,                  -- NULL when empty in source
   reference         TEXT,                  -- free text, may contain several invoice numbers
+  reconcile_status  TEXT CHECK (reconcile_status IS NULL OR reconcile_status IN ('pending','success','error')),
+  reconcile_reason  TEXT,
   import_run_id     INTEGER NOT NULL REFERENCES import_runs(id),
   source_file       TEXT    NOT NULL,
   source_row        INTEGER NOT NULL       -- array index + 1 for the JSON source
 );
 CREATE INDEX idx_bank_iban ON bank_transactions(counterparty_iban);
+CREATE INDEX idx_bank_transactions_reconcile_status ON bank_transactions(reconcile_status);
 
 -- 6. reconciliations: bank transaction <-> invoice links (n:m) ---------------
 CREATE TABLE reconciliations (
