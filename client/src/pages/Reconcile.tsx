@@ -17,10 +17,30 @@ type MatchAnchor =
   | { kind: 'transaction'; transaction: UnmatchedTransaction }
   | { kind: 'invoice'; invoice: UnpaidInvoice };
 
+const PAGE_SIZE = 100;
+
 const money = (cents: number, currency: string) =>
   new Intl.NumberFormat('de-DE', { style: 'currency', currency }).format(cents / 100);
 
 const src = (s: SourceRef) => `${s.file}:${s.row}`;
+
+function usePaginatedRows<T>(rows: T[]) {
+  const [page, setPage] = useState(1);
+  const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+
+  useEffect(() => {
+    if (page !== currentPage) setPage(currentPage);
+  }, [page, currentPage]);
+
+  return {
+    pageRows: rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    page: currentPage,
+    pageCount,
+    total: rows.length,
+    setPage,
+  };
+}
 
 export default function Reconcile() {
   const [load, setLoad] = useState<Load>({ state: 'loading' });
@@ -203,6 +223,48 @@ function Empty({ children }: { children: React.ReactNode }) {
   return <p className="rounded border border-line bg-white px-4 py-6 text-sm text-muted">{children}</p>;
 }
 
+function PaginationControls({
+  page,
+  pageCount,
+  total,
+  onPageChange,
+}: {
+  page: number;
+  pageCount: number;
+  total: number;
+  onPageChange: (page: number) => void;
+}) {
+  const firstRow = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const lastRow = Math.min(page * PAGE_SIZE, total);
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+      <p className="text-muted" aria-live="polite">
+        Showing {firstRow}–{lastRow} of {total}
+      </p>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onPageChange(page - 1)}
+          disabled={page <= 1}
+          className="rounded border border-line bg-white px-3 py-1.5 hover:border-ink disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Previous
+        </button>
+        <span className="num text-muted">Page {page} of {pageCount}</span>
+        <button
+          type="button"
+          onClick={() => onPageChange(page + 1)}
+          disabled={page >= pageCount}
+          className="rounded border border-line bg-white px-3 py-1.5 hover:border-ink disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  );
+}
+
 type MatchedLoad =
   | { state: 'loading' }
   | { state: 'error'; message: string }
@@ -210,6 +272,7 @@ type MatchedLoad =
 
 function MatchedTab() {
   const [load, setLoad] = useState<MatchedLoad>({ state: 'loading' });
+  const pagination = usePaginatedRows(load.state === 'ready' ? load.rows : []);
 
   useEffect(() => {
     let active = true;
@@ -234,22 +297,25 @@ function MatchedTab() {
   if (load.rows.length === 0) return <Empty>No matched reconciliations yet.</Empty>;
 
   return (
-    <Table head={['Transaction', 'Booking date', 'Transaction amount', 'Counterparty', 'Invoice', 'Invoice date', 'Invoice amount', 'Method', 'Explanation', 'Matched at']}>
-      {load.rows.map((match) => (
-        <tr key={match.id} className="align-top">
-          <td className="px-4 py-2 font-mono text-xs">{match.txId}</td>
-          <td className="num whitespace-nowrap px-4 py-2">{match.bookingDate}</td>
-          <td className="num whitespace-nowrap px-4 py-2 text-right">{money(match.transactionAmountCents, match.transactionCurrency)}</td>
-          <td className="px-4 py-2">{match.counterparty ?? <span className="text-muted">(empty)</span>}</td>
-          <td className="px-4 py-2 font-mono text-xs">{match.invoiceNo}</td>
-          <td className="num whitespace-nowrap px-4 py-2">{match.invoiceDate}</td>
-          <td className="num whitespace-nowrap px-4 py-2 text-right">{money(match.invoiceAmountCents, match.invoiceCurrency)}</td>
-          <td className="px-4 py-2">{match.method}</td>
-          <td className="min-w-64 px-4 py-2">{match.explanation}</td>
-          <td className="num whitespace-nowrap px-4 py-2">{match.createdAt}</td>
-        </tr>
-      ))}
-    </Table>
+    <>
+      <Table head={['Transaction', 'Booking date', 'Transaction amount', 'Counterparty', 'Invoice', 'Invoice date', 'Invoice amount', 'Method', 'Explanation', 'Matched at']}>
+        {pagination.pageRows.map((match) => (
+          <tr key={match.id} className="align-top">
+            <td className="px-4 py-2 font-mono text-xs">{match.txId}</td>
+            <td className="num whitespace-nowrap px-4 py-2">{match.bookingDate}</td>
+            <td className="num whitespace-nowrap px-4 py-2 text-right">{money(match.transactionAmountCents, match.transactionCurrency)}</td>
+            <td className="px-4 py-2">{match.counterparty ?? <span className="text-muted">(empty)</span>}</td>
+            <td className="px-4 py-2 font-mono text-xs">{match.invoiceNo}</td>
+            <td className="num whitespace-nowrap px-4 py-2">{match.invoiceDate}</td>
+            <td className="num whitespace-nowrap px-4 py-2 text-right">{money(match.invoiceAmountCents, match.invoiceCurrency)}</td>
+            <td className="px-4 py-2">{match.method}</td>
+            <td className="min-w-64 px-4 py-2">{match.explanation}</td>
+            <td className="num whitespace-nowrap px-4 py-2">{match.createdAt}</td>
+          </tr>
+        ))}
+      </Table>
+      <PaginationControls {...pagination} onPageChange={pagination.setPage} />
+    </>
   );
 }
 
@@ -434,35 +500,39 @@ function TransactionTable({
   rows: UnmatchedTransaction[];
   onMatch: (transaction: UnmatchedTransaction) => void;
 }) {
+  const pagination = usePaginatedRows(rows);
   if (rows.length === 0) return <Empty>Every bank transaction has a match.</Empty>;
   return (
-    <Table head={['Action', 'Date', 'Amount', 'Counterparty', 'IBAN', 'Reference', 'Status / note', 'Source']}>
-      {rows.map((t) => (
-        <tr key={t.txId} className="align-top">
-          <td className="w-12 px-2 py-2">
-            <button
-              type="button"
-              onClick={() => onMatch(t)}
-              aria-label={`Match invoices for ${t.txId}`}
-              title="Match invoices"
-              className="rounded border border-aurora p-2 text-aurora-dark hover:bg-aurora-tint"
-            >
-              <MatchIcon />
-            </button>
-          </td>
-          <td className="num px-4 py-2">{t.bookingDate}</td>
-          <td className="num whitespace-nowrap px-4 py-2 text-right">{money(t.amountCents, t.currency)}</td>
-          <td className="px-4 py-2">{t.counterparty ?? <span className="text-muted">(empty)</span>}</td>
-          <td className="px-4 py-2 font-mono text-xs">{t.iban ?? <span className="text-muted">(empty)</span>}</td>
-          <td className="px-4 py-2">{t.reference ?? <span className="text-muted">(empty)</span>}</td>
-          <td className="px-4 py-2">
-            <span className="font-medium">{t.reconcileStatus ?? 'not run'}</span>
-            {t.reconcileReason && <p className="mt-1 max-w-xs text-xs text-muted">{t.reconcileReason}</p>}
-          </td>
-          <td className="px-4 py-2 font-mono text-xs">{src(t.source)}</td>
-        </tr>
-      ))}
-    </Table>
+    <>
+      <Table head={['Action', 'Date', 'Amount', 'Counterparty', 'IBAN', 'Reference', 'Status / note', 'Source']}>
+        {pagination.pageRows.map((t) => (
+          <tr key={t.txId} className="align-top">
+            <td className="w-12 px-2 py-2">
+              <button
+                type="button"
+                onClick={() => onMatch(t)}
+                aria-label={`Match invoices for ${t.txId}`}
+                title="Match invoices"
+                className="rounded border border-aurora p-2 text-aurora-dark hover:bg-aurora-tint"
+              >
+                <MatchIcon />
+              </button>
+            </td>
+            <td className="num px-4 py-2">{t.bookingDate}</td>
+            <td className="num whitespace-nowrap px-4 py-2 text-right">{money(t.amountCents, t.currency)}</td>
+            <td className="px-4 py-2">{t.counterparty ?? <span className="text-muted">(empty)</span>}</td>
+            <td className="px-4 py-2 font-mono text-xs">{t.iban ?? <span className="text-muted">(empty)</span>}</td>
+            <td className="px-4 py-2">{t.reference ?? <span className="text-muted">(empty)</span>}</td>
+            <td className="px-4 py-2">
+              <span className="font-medium">{t.reconcileStatus ?? 'not run'}</span>
+              {t.reconcileReason && <p className="mt-1 max-w-xs text-xs text-muted">{t.reconcileReason}</p>}
+            </td>
+            <td className="px-4 py-2 font-mono text-xs">{src(t.source)}</td>
+          </tr>
+        ))}
+      </Table>
+      <PaginationControls {...pagination} onPageChange={pagination.setPage} />
+    </>
   );
 }
 
@@ -473,43 +543,47 @@ function InvoiceTable({
   rows: UnpaidInvoice[];
   onMatch: (invoice: UnpaidInvoice) => void;
 }) {
+  const pagination = usePaginatedRows(rows);
   if (rows.length === 0) return <Empty>No unpaid invoices.</Empty>;
   return (
-    <Table head={['Action', 'Invoice', 'Partner', 'Invoice date', 'Due', 'Amount', 'Status', 'Reconciliation', 'Source']}>
-      {rows.map((v) => (
-        <tr key={v.invoiceNo} className="align-top">
-          <td className="w-12 px-2 py-2">
-            <button
-              type="button"
-              onClick={() => onMatch(v)}
-              aria-label={`Match transactions for ${v.invoiceNo}`}
-              title="Match transactions"
-              disabled={v.needsReview}
-              className="rounded border border-aurora p-2 text-aurora-dark hover:bg-aurora-tint disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <MatchIcon />
-            </button>
-          </td>
-          <td className="px-4 py-2 font-mono text-xs">{v.invoiceNo}</td>
-          <td className="px-4 py-2 font-mono text-xs">{v.partnerNo ?? '—'}</td>
-          <td className="num px-4 py-2">{v.invoiceDate}</td>
-          <td className="num px-4 py-2">{v.dueDate ?? '—'}</td>
-          <td className="num whitespace-nowrap px-4 py-2 text-right">{money(v.amountCents, v.currency)}</td>
-          <td className="px-4 py-2">{v.status}</td>
-          <td className="px-4 py-2">
-            {v.needsReview && (
-              <>
-                <span className="font-medium text-warn">invoice conflict</span>
-                {v.reviewReason && <p className="mt-1 max-w-xs text-xs text-muted">{v.reviewReason}</p>}
-              </>
-            )}
-            <span className="font-medium">{v.reconcileStatus ?? 'not run'}</span>
-            {v.reconcileReason && <p className="mt-1 max-w-xs text-xs text-muted">{v.reconcileReason}</p>}
-          </td>
-          <td className="px-4 py-2 font-mono text-xs">{src(v.source)}</td>
-        </tr>
-      ))}
-    </Table>
+    <>
+      <Table head={['Action', 'Invoice', 'Partner', 'Invoice date', 'Due', 'Amount', 'Status', 'Reconciliation', 'Source']}>
+        {pagination.pageRows.map((v) => (
+          <tr key={v.invoiceNo} className="align-top">
+            <td className="w-12 px-2 py-2">
+              <button
+                type="button"
+                onClick={() => onMatch(v)}
+                aria-label={`Match transactions for ${v.invoiceNo}`}
+                title="Match transactions"
+                disabled={v.needsReview}
+                className="rounded border border-aurora p-2 text-aurora-dark hover:bg-aurora-tint disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <MatchIcon />
+              </button>
+            </td>
+            <td className="px-4 py-2 font-mono text-xs">{v.invoiceNo}</td>
+            <td className="px-4 py-2 font-mono text-xs">{v.partnerNo ?? '—'}</td>
+            <td className="num px-4 py-2">{v.invoiceDate}</td>
+            <td className="num px-4 py-2">{v.dueDate ?? '—'}</td>
+            <td className="num whitespace-nowrap px-4 py-2 text-right">{money(v.amountCents, v.currency)}</td>
+            <td className="px-4 py-2">{v.status}</td>
+            <td className="px-4 py-2">
+              {v.needsReview && (
+                <>
+                  <span className="font-medium text-warn">invoice conflict</span>
+                  {v.reviewReason && <p className="mt-1 max-w-xs text-xs text-muted">{v.reviewReason}</p>}
+                </>
+              )}
+              <span className="font-medium">{v.reconcileStatus ?? 'not run'}</span>
+              {v.reconcileReason && <p className="mt-1 max-w-xs text-xs text-muted">{v.reconcileReason}</p>}
+            </td>
+            <td className="px-4 py-2 font-mono text-xs">{src(v.source)}</td>
+          </tr>
+        ))}
+      </Table>
+      <PaginationControls {...pagination} onPageChange={pagination.setPage} />
+    </>
   );
 }
 
