@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { checkSignature } from '../parsers/signature';
 import { stepOf, type FileKind, type ImportResult, type RowError } from '../types';
+import { importPartners } from './import-partners';
 
 export interface UploadedFile {
   fileName: string;
   buffer: Buffer;
 }
 
-interface HandlerOutput {
+export interface HandlerOutput {
   total: number;
   inserted: number;
   updated: number;
@@ -17,7 +18,7 @@ interface HandlerOutput {
 type Handler = (db: Database.Database, file: UploadedFile, runId: number) => HandlerOutput;
 
 /** Filled in entity by entity as parsers land. A missing handler yields a clean "not implemented" result. */
-const HANDLERS: Partial<Record<FileKind, Handler>> = {};
+const HANDLERS: Partial<Record<FileKind, Handler>> = {partners: importPartners};
 
 export const sha256 = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
 

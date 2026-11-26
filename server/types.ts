@@ -23,8 +23,8 @@ export const IMPORT_STEPS: ImportStep[] = [
   { step: 1, kind: 'partners', title: 'Customers and suppliers', hint: 'Partner master data (CSV).', multiple: false },
   { step: 2, kind: 'chart_of_accounts', title: 'Chart of accounts', hint: 'SKR04 account list (CSV).', multiple: false },
   { step: 3, kind: 'fx_rates', title: 'Exchange rates', hint: 'Daily USD-EUR rates (CSV).', multiple: false },
-  { step: 4, kind: 'invoices', title: 'Invoices', hint: 'Initial invoice file and delta files (CSV). Upload order does not matter.', multiple: true },
-  { step: 5, kind: 'bank_transactions', title: 'Bank transactions', hint: 'Bank statement export (JSON).', multiple: false },
+  { step: 4, kind: 'invoices', title: 'Invoices', hint: 'Initial invoice file and delta files (CSV). Upload order does not matter. German numeric conventions.', multiple: true },
+  { step: 5, kind: 'bank_transactions', title: 'Bank transactions', hint: 'Bank statement export (JSON). English numeric conventions.', multiple: false },
 ];
 
 export const stepOf = (kind: FileKind): ImportStep => IMPORT_STEPS.find((s) => s.kind === kind)!;

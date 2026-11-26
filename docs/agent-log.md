@@ -68,8 +68,20 @@
 
 ---
 
-## Session 6: [Pending]
+## Session 6: Industry ERP Numeric Handling Practices
 
-*To be filled as work progresses.*
+**Input to Agent:** How do established ERP systems (SAP, Microsoft Dynamics, Oracle NetSuite, DATEV) handle numeric field parsing when ingesting financial data that may contain either German-format numbers (1.234,56) or English-format numbers (1234.56) from CSV or JSON exports? Do they auto-detect, enforce a single locale per import, or provide user-selectable parsing options? How do they handle ambiguous values where both interpretations produce a plausible result?
+
+**Agent Output:** 
+- **SAP S/4HANA & SAP ERP:**
+SAP enforces locale at the **user profile / session level**. The system knows whether the current user expects German or English decimal notation, and all uploads (BAPI, GUI upload, Migration Cockpit) are parsed according to that session locale. There is no per-cell auto-detection. If a user uploads a German-format CSV while their profile is set to English, values are misparsed silently or rejected at validation. SAP's approach is: *the user is responsible for matching file format to their profile setting.* DATEV (the German statutory accounting standard) always assumes German format; no fallback.
+
+- **Microsoft Dynamics 365 Business Central:**
+BC uses the **server's regional settings** or an explicit `Data Exchange Framework` definition where the user maps columns and specifies decimal separator upfront. The `Config. Package` import tool requires the user to declare the format before the first row is parsed. No auto-detection. If a value cannot be parsed under the declared format, the row is rejected with a field-level error. BC's documentation explicitly states: *"The system does not guess the decimal separator."
+
+- **Other systems:** Omitted for easy reading.
+
+- **How They Handle Ambiguity:**
+None of these systems have a built-in "ambiguous number" review queue. The implicit design philosophy is: *if the number is ambiguous, the file is malformed, and the user must fix the source.* SAP and DATEV in particular treat this as a data quality issue, not a parsing problem. The concept of flagging a value for manual review because both locale interpretations are numerically plausible does not exist in current ERP products — it would be a novel feature.
 
 ---
