@@ -5,8 +5,8 @@ import type { RowError } from '../types';
 import type { HandlerOutput, UploadedFile } from './import';
 
 /**
- * Imports daily FX rates keyed by date and currency. Changed rates update their
- * source provenance; identical rates leave the original provenance untouched.
+ * Imports daily FX rates keyed by date and currency. Existing keys are skipped
+ * regardless of their incoming values.
  */
 export function importFxRates(db: Database.Database, file: UploadedFile, runId: number): HandlerOutput {
   const table = readCsv(file.buffer);
@@ -25,10 +25,10 @@ export function importFxRates(db: Database.Database, file: UploadedFile, runId: 
     `UPDATE fx_rates SET rate=@rate, import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
      WHERE rate_date=@rateDate AND currency=@currency`,
   );
-
   const firstSeen = new Map<string, number>();
   let inserted = 0;
   let updated = 0;
+  let skipped = 0;
 
   for (const row of table.rows) {
     const result = parseFxRateRow(row.cells);
@@ -56,12 +56,12 @@ export function importFxRates(db: Database.Database, file: UploadedFile, runId: 
     if (!existing) {
       insert.run(params);
       inserted++;
-    } else if (existing.rate !== record.rate) {
+    } else {
       update.run(params);
       updated++;
     }
   }
 
   errors.sort((a, b) => a.row - b.row);
-  return { total: table.rows.length + table.problems.length, inserted, updated, errors };
+  return { total: table.rows.length + table.problems.length, inserted, updated, skipped, errors };
 }

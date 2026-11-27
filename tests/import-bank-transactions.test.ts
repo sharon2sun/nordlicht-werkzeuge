@@ -86,12 +86,10 @@ describe('bank transaction import', () => {
     ...extra,
   });
 
-  it('imports wrapped JSON records, rejects duplicates, and updates only changed transactions', () => {
+  it('imports wrapped JSON records, rejects duplicates, and updates existing transactions', () => {
     openTestDb();
-    const initial = importJson(
-      'bank.json',
-      JSON.stringify({ transactions: [transaction(125.5), transaction(200), { ...transaction('bad'), id: 'TX000002' }] }),
-    );
+    const bankJson = JSON.stringify({ transactions: [transaction(125.5), transaction(200), { ...transaction('bad'), id: 'TX000002' }] });
+    const initial = importJson('bank.json', bankJson);
 
     expect(initial.status).toBe('imported');
     expect(initial.total).toBe(3);
@@ -118,24 +116,44 @@ describe('bank transaction import', () => {
 
     const unchanged = importJson('copy.json', JSON.stringify([transaction('125.50', { note: 'new metadata' })]));
     expect(unchanged.inserted).toBe(0);
-    expect(unchanged.updated).toBe(0);
-    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 1 });
+    expect(unchanged.updated).toBe(1);
+    expect(unchanged.skipped).toBe(0);
 
-    const changed = importJson('update.json', JSON.stringify([transaction(150)]));
-    expect(changed.inserted).toBe(0);
-    expect(changed.updated).toBe(1);
+    const byteIdentical = importJson('bank-renamed.json', bankJson);
+    expect(byteIdentical.status).toBe('skipped_duplicate');
+    expect(byteIdentical.inserted).toBe(0);
+    expect(byteIdentical.updated).toBe(0);
+    expect(byteIdentical.skipped).toBe(3);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
+
+    const existingWithDifferentData = importJson('existing.json', JSON.stringify([transaction(150)]));
+    expect(existingWithDifferentData.inserted).toBe(0);
+    expect(existingWithDifferentData.updated).toBe(1);
+    expect(existingWithDifferentData.skipped).toBe(0);
     expect(
       db.prepare('SELECT amount_cents, amount_eur_cents, fx_rate, source_file, reconcile_status FROM bank_transactions WHERE tx_id=?').get('TX000001'),
     ).toEqual({
       amount_cents: 15000,
       amount_eur_cents: null,
       fx_rate: null,
-      source_file: 'update.json',
+      source_file: 'existing.json',
       reconcile_status: 'pending',
     });
     expect(db.prepare('SELECT reconcile_status FROM invoices WHERE invoice_no=?').get('INV-1')).toEqual({
       reconcile_status: 'pending',
     });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
+    const mixed = importJson(
+      'bank-mixed.json',
+      JSON.stringify({ transactions: [transaction(150), transaction(200, { id: 'TX000002' })] }),
+    );
+    expect(mixed.inserted).toBe(1);
+    expect(mixed.updated).toBe(1);
+    expect(mixed.skipped).toBe(0);
+    expect(db.prepare('SELECT tx_id, amount_cents FROM bank_transactions ORDER BY tx_id').all()).toEqual([
+      { tx_id: 'TX000001', amount_cents: 15000 },
+      { tx_id: 'TX000002', amount_cents: 20000 },
+    ]);
     expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
   });
 });

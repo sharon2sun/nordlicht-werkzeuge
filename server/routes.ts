@@ -78,7 +78,7 @@ export function createRouter(db: Database.Database): Router {
     const rows = db
       .prepare(
         `SELECT id, file_name AS fileName, file_sha256 AS fileSha256, kind, status,
-                total_rows AS total, inserted_rows AS inserted, updated_rows AS updated,
+                total_rows AS total, inserted_rows AS inserted, updated_rows AS updated, skipped_rows AS skipped,
                 rejected_rows AS rejected, errors_json AS errorsJson, message, created_at AS createdAt
          FROM import_runs ORDER BY id DESC LIMIT 100`,
       )

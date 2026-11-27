@@ -10,7 +10,7 @@ The engine was built to solve a specific, high-friction problem: migrating six h
 ### Key capabilities delivered in v1
 
 - **One-click import** through a lightweight web UI — no command-line, no scripts, no database administration required.
-- **Idempotent by design** — every file is SHA-256 hashed; an identical file that was already imported is skipped, while changed records in a different file follow entity-specific update rules.
+- **Idempotent by design** — every file is SHA-256 hashed; an identical file that was already imported is skipped. For non-invoice entities, existing natural keys are updated with the complete incoming row; for invoices, status and date conflict rules apply.
 - **Full traceability** — every imported data row stores its source filename and line number, so auditors can trace invoices back to the original CSV.
 - **Intelligent bank reconciliation** — the engine parses non-standard payment references, matches transactions to invoices by invoice number, IBAN, or amount/date heuristics, and flags unmatched items for human review.
 - **No third-party processing** — parsing, validation, and storage use the local application and SQLite database; no external service is called.
@@ -31,11 +31,11 @@ A: Nothing silently fails. Every rejected row is logged with its filename, line 
 
 **Q: How do you prevent duplicate invoices when the same file is uploaded twice?**
 
-A: The engine computes a SHA-256 hash for each file. An identical file that was already imported is skipped. A different file is applied using each entity's record key; invoice updates follow status and date conflict rules, and ambiguous same-date corrections are flagged for review.
+A: The engine computes a SHA-256 hash for each file. An identical file that was already imported is skipped. For partners, accounts, FX rates, and bank transactions, a natural key already in the database is updated with the complete incoming normalized row. Invoice updates follow status and date conflict rules, and ambiguous same-date corrections are flagged for review.
 
 **Q: Does the order of uploading files for the same data type matter?**
 
-A: It can; there is no general order-independence guarantee. Upload one file at a time. A later file can replace changed records with the same entity key. For invoices, a stored *corrected* record cannot be overwritten by an *open* record, and corrected versions are compared by invoice date; changed *open* versions can still overwrite each other.
+A: Upload one file at a time. For partners, accounts, FX rates, and bank transactions, later files replace existing rows for matching natural keys, allowing users to add or correct fields with a newer file. For invoices, a stored *corrected* record cannot be overwritten by an *open* record; records with the same status are compared by invoice date, and equal status/date conflicts with differing fields require review.
 
 **Q: Is the original source recorded for imported data?**
 
@@ -55,7 +55,7 @@ A: The engine loads daily USD-EUR FX rates from a provided rate table and uses t
 
 **Q: What does a typical import session look like for a finance team member?**
 
-A: Three steps. (1) Open the Import page in a browser. (2) Choose one file for an entity at a time; repeat the upload for additional files. (3) Read the result summary: rows loaded, rows rejected, rows updated from a previous import. If anything was rejected, click the error list to see exactly which line in which file needs fixing. No training required beyond that.
+A: Three steps. (1) Open the Import page in a browser. (2) Choose one file for an entity at a time; repeat the upload for additional files. (3) Read the result summary: rows loaded, rows inserted or rejected. If anything was rejected, click the error list to see exactly which line in which file needs fixing. No training required beyond that.
 
 **Q: How long does a full migration take?**
 

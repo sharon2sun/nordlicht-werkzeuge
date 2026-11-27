@@ -53,6 +53,7 @@ export interface ImportResult {
   total: number;
   inserted: number;
   updated: number;
+  skipped: number;
   rejected: number;      // count of errors with severity 'rejected'
   flagged: number;       // count of errors with severity 'needs_review'
   errors: RowError[];

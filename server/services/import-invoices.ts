@@ -50,6 +50,7 @@ export function importInvoices(db: Database.Database, file: UploadedFile, runId:
   const firstSeen = new Map<string, number>();
   let inserted = 0;
   let updated = 0;
+  let skipped = 0;
 
   for (const row of table.rows) {
     const result = parseInvoiceRow(row.cells);
@@ -79,52 +80,59 @@ export function importInvoices(db: Database.Database, file: UploadedFile, runId:
       continue;
     }
 
-    if (existing.status === 'corrected' && record.status === 'open') {
-      add(
-        'rejected',
-        row.line,
-        'status',
-        'An open invoice cannot overwrite a corrected invoice. This row was not imported.',
-        record.status,
-      );
+    const existingStatus = String(existing.status);
+    const incomingStatus = record.status;
+    const existingDate = String(existing.invoice_date);
+
+    if (existingStatus !== incomingStatus) {
+      if (existingStatus === 'corrected' && incomingStatus === 'open') {
+        skipped++;
+        continue;
+      }
+
+      // Incoming corrected always supersedes a stored open record.
+      if (incomingStatus === 'corrected') {
+        for (const { tx_id } of linkedTransactions.all(record.invoiceNo) as Array<{ tx_id: string }>) {
+          releaseTransaction.run(tx_id);
+        }
+        deleteReconciliations.run(record.invoiceNo);
+        update.run({ ...record, runId, sourceFile: file.fileName, sourceRow: row.line });
+        updated++;
+      }
       continue;
     }
 
-    if (existing.status === 'corrected' && record.status === 'corrected') {
-      const existingDate = String(existing.invoice_date);
+    if (record.invoiceDate !== existingDate) {
       if (record.invoiceDate < existingDate) {
-        add(
-          'rejected',
-          row.line,
-          'invoice_date',
-          `This corrected invoice is older than the stored version (${existingDate}) and was not imported.`,
-          record.invoiceDate,
-        );
+        skipped++;
         continue;
       }
 
-      if (record.invoiceDate === existingDate) {
-        const identical = DATA_COLUMNS.every(([column, field]) => existing[column] === record[field]);
-        if (identical) continue;
-
-        const message = 'Conflicting corrected invoices have the same invoice date. The stored version was kept for manual review.';
-        flagForReview.run(message, record.invoiceNo);
-        add('needs_review', row.line, 'invoice_no', message, record.invoiceNo);
-        continue;
+      const identical = DATA_COLUMNS.every(([column, field]) => existing[column] === record[field]);
+      if (!identical) {
+        for (const { tx_id } of linkedTransactions.all(record.invoiceNo) as Array<{ tx_id: string }>) {
+          releaseTransaction.run(tx_id);
+        }
+        deleteReconciliations.run(record.invoiceNo);
+        update.run({ ...record, runId, sourceFile: file.fileName, sourceRow: row.line });
+        updated++;
+      } else {
+        skipped++;
       }
+      continue;
     }
 
     const identical = DATA_COLUMNS.every(([column, field]) => existing[column] === record[field]);
-    if (!identical) {
-      for (const { tx_id } of linkedTransactions.all(record.invoiceNo) as Array<{ tx_id: string }>) {
-        releaseTransaction.run(tx_id);
-      }
-      deleteReconciliations.run(record.invoiceNo);
-      update.run({ ...record, runId, sourceFile: file.fileName, sourceRow: row.line });
-      updated++;
+    if (identical) {
+      skipped++;
+      continue;
     }
+
+    const message = `Conflicting ${incomingStatus} invoices have the same invoice date. The stored version was kept for manual review.`;
+    flagForReview.run(message, record.invoiceNo);
+    add('needs_review', row.line, 'invoice_no', message, record.invoiceNo);
   }
 
   errors.sort((a, b) => a.row - b.row);
-  return { total: table.rows.length + table.problems.length, inserted, updated, errors };
+  return { total: table.rows.length + table.problems.length, inserted, updated, skipped, errors };
 }

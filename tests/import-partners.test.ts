@@ -57,7 +57,7 @@ describe('partners import', () => {
     });
   });
 
-  it('rejects duplicate keys in one file and updates only changed existing records', () => {
+  it('rejects duplicate keys in one file and updates existing primary keys', () => {
     openTestDb();
     const initial = `${header}\nK00001,Nordlicht,customer,DE,DE123456789,,,,Berlin,\n`;
     const first = importCsv('partners.csv', initial + 'K00001,Duplicate,customer,DE,DE123456789,,,,Berlin,\n');
@@ -68,18 +68,40 @@ describe('partners import', () => {
     const unchanged = importCsv('partners-copy.csv', initial);
     expect(unchanged.status).toBe('imported');
     expect(unchanged.inserted).toBe(0);
-    expect(unchanged.updated).toBe(0);
+    expect(unchanged.updated).toBe(1);
+    expect(unchanged.skipped).toBe(0);
+    expect(unchanged.errors).toHaveLength(0);
 
-    const changed = importCsv(
-      'partners-update.csv',
+    const byteIdentical = importCsv('partners-copy.csv', initial);
+    expect(byteIdentical.status).toBe('skipped_duplicate');
+    expect(byteIdentical.inserted).toBe(0);
+    expect(byteIdentical.updated).toBe(0);
+    expect(byteIdentical.skipped).toBe(1);
+    expect(byteIdentical.errors).toHaveLength(0);
+
+    const existingWithDifferentData = importCsv(
+      'partners-existing.csv',
       `${header}\nK00001,Nordlicht Werkzeuge,customer,DE,DE123456789,,,,Berlin,\n`,
     );
-    expect(changed.inserted).toBe(0);
-    expect(changed.updated).toBe(1);
+    expect(existingWithDifferentData.inserted).toBe(0);
+    expect(existingWithDifferentData.updated).toBe(1);
+    expect(existingWithDifferentData.skipped).toBe(0);
     expect(db.prepare('SELECT name, source_file FROM partners WHERE partner_no = ?').get('K00001')).toEqual({
       name: 'Nordlicht Werkzeuge',
-      source_file: 'partners-update.csv',
+      source_file: 'partners-existing.csv',
     });
+
+    const mixed = importCsv(
+      'partners-mixed.csv',
+      `${header}\nK00001,Changed Name,customer,DE,DE123456789,,,,Berlin,\nK00002,New Partner,customer,DE,DE987654321,,,,Munich,\n`,
+    );
+    expect(mixed.inserted).toBe(1);
+    expect(mixed.updated).toBe(1);
+    expect(mixed.skipped).toBe(0);
+    expect(db.prepare('SELECT partner_no, name FROM partners ORDER BY partner_no').all()).toEqual([
+      { partner_no: 'K00001', name: 'Changed Name' },
+      { partner_no: 'K00002', name: 'New Partner' },
+    ]);
   });
 
   it('stores Windows-1252 partner names as correct Unicode text', () => {

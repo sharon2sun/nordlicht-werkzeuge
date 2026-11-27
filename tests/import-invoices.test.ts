@@ -123,6 +123,34 @@ describe('invoice import', () => {
     ]);
   });
 
+  it('skips byte-identical invoice files and only inserts unseen keys in a mixed file', () => {
+    openTestDb();
+    const csv = `${header}\n${invoiceRow('RE-1')}\n`;
+
+    const first = importCsv('invoice-first.csv', csv);
+    expect(first.status).toBe('imported');
+    expect(first.inserted).toBe(1);
+
+    const repeated = importCsv('invoice-renamed.csv', csv);
+    expect(repeated.status).toBe('skipped_duplicate');
+    expect(repeated.inserted).toBe(0);
+    expect(repeated.updated).toBe(0);
+    expect(repeated.skipped).toBe(1);
+
+    const mixed = importCsv(
+      'invoice-mixed.csv',
+      `${header}\n${invoiceRow('RE-1', '15.04.2026', 'open', '10.000,00', '8.500,00')}\n${invoiceRow('RE-2')}\n`,
+    );
+    expect(mixed.inserted).toBe(1);
+    expect(mixed.updated).toBe(0);
+    expect(mixed.flagged).toBe(1);
+    expect(mixed.skipped).toBe(0);
+    expect(db.prepare('SELECT invoice_no, gross_cents FROM invoices ORDER BY invoice_no').all()).toEqual([
+      { invoice_no: 'RE-1', gross_cents: 984093 },
+      { invoice_no: 'RE-2', gross_cents: 984093 },
+    ]);
+  });
+
   it('applies correction precedence and flags same-date corrected conflicts', () => {
     openTestDb();
     importCsv('initial.csv', `${header}\n${invoiceRow('RE-1')}\n`);
@@ -134,13 +162,17 @@ describe('invoice import', () => {
     expect(correction.updated).toBe(1);
 
     const oldOpen = importCsv('old-open.csv', `${header}\n${invoiceRow('RE-1', '16.04.2026', 'open')}\n`);
-    expect(oldOpen.rejected).toBe(1);
+    expect(oldOpen.rejected).toBe(0);
+    expect(oldOpen.updated).toBe(0);
+    expect(oldOpen.skipped).toBe(1);
 
     const olderCorrection = importCsv(
       'older-correction.csv',
       `${header}\n${invoiceRow('RE-1', '19.04.2026', 'corrected', '10.000,00', '8.500,00')}\n`,
     );
-    expect(olderCorrection.rejected).toBe(1);
+    expect(olderCorrection.rejected).toBe(0);
+    expect(olderCorrection.updated).toBe(0);
+    expect(olderCorrection.skipped).toBe(1);
 
     const sameVersion = importCsv(
       'same-correction.csv',
@@ -149,6 +181,7 @@ describe('invoice import', () => {
     expect(sameVersion.updated).toBe(0);
     expect(sameVersion.flagged).toBe(0);
     expect(sameVersion.inserted).toBe(1);
+    expect(sameVersion.skipped).toBe(1);
 
     const conflict = importCsv(
       'conflict.csv',
@@ -191,6 +224,85 @@ describe('invoice import', () => {
       invoice_date: '2026-04-16',
       gross_cents: 1000000,
       revision: 2,
+    });
+  });
+
+  it('orders open records by date and keeps newer open records without upload-order influence', () => {
+    openTestDb();
+    importCsv('initial.csv', `${header}\n${invoiceRow('RE-1', '20.04.2026', 'open', '9.840,93')}\n`);
+
+    const older = importCsv(
+      'older-open.csv',
+      `${header}\n${invoiceRow('RE-1', '19.04.2026', 'open', '10.000,00', '8.500,00')}\n`,
+    );
+    expect(older.updated).toBe(0);
+    expect(older.rejected).toBe(0);
+    expect(older.skipped).toBe(1);
+    expect(db.prepare('SELECT invoice_date, gross_cents FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      invoice_date: '2026-04-20',
+      gross_cents: 984093,
+    });
+
+    const newer = importCsv(
+      'newer-open.csv',
+      `${header}\n${invoiceRow('RE-1', '21.04.2026', 'open', '10.000,00', '8.500,00')}\n`,
+    );
+    expect(newer.updated).toBe(1);
+    expect(db.prepare('SELECT invoice_date, gross_cents FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      invoice_date: '2026-04-21',
+      gross_cents: 1000000,
+    });
+  });
+
+  it('makes corrected win across statuses regardless of date', () => {
+    openTestDb();
+    importCsv('initial.csv', `${header}\n${invoiceRow('RE-1', '20.04.2026', 'open')}\n`);
+
+    const olderCorrection = importCsv(
+      'older-correction.csv',
+      `${header}\n${invoiceRow('RE-1', '15.04.2026', 'corrected', '10.000,00', '8.500,00')}\n`,
+    );
+    expect(olderCorrection.updated).toBe(1);
+    expect(db.prepare('SELECT status, invoice_date FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      status: 'corrected',
+      invoice_date: '2026-04-15',
+    });
+
+    const laterOpen = importCsv(
+      'later-open.csv',
+      `${header}\n${invoiceRow('RE-1', '30.04.2026', 'open')}\n`,
+    );
+    expect(laterOpen.updated).toBe(0);
+    expect(laterOpen.rejected).toBe(0);
+    expect(laterOpen.skipped).toBe(1);
+    expect(db.prepare('SELECT status, invoice_date FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      status: 'corrected',
+      invoice_date: '2026-04-15',
+    });
+  });
+
+  it('flags equal open status and date conflicts while identical open rows remain a no-op', () => {
+    openTestDb();
+    importCsv('initial.csv', `${header}\n${invoiceRow('RE-1', '20.04.2026', 'open')}\n`);
+
+    const identical = importCsv(
+      'identical-open.csv',
+      `${header}\n${invoiceRow('RE-1', '20.04.2026', 'open')}\n`,
+    );
+    expect(identical.updated).toBe(0);
+    expect(identical.flagged).toBe(0);
+    expect(identical.rejected).toBe(0);
+    expect(identical.skipped).toBe(1);
+
+    const conflict = importCsv(
+      'conflicting-open.csv',
+      `${header}\n${invoiceRow('RE-1', '20.04.2026', 'open', '10.100,00', '8.600,00')}\n`,
+    );
+    expect(conflict.updated).toBe(0);
+    expect(conflict.flagged).toBe(1);
+    expect(db.prepare('SELECT gross_cents, needs_review FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      gross_cents: 984093,
+      needs_review: 1,
     });
   });
 

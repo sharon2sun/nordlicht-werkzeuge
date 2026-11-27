@@ -32,16 +32,15 @@ describe('FX-rate import', () => {
   const importCsv = (fileName: string, csv: string) =>
     importFile(db, { fileName, buffer: Buffer.from(csv) }, 'fx_rates');
 
-  it('imports valid rates, rejects invalid and duplicate keys, and updates changed rates', () => {
+  it('imports valid rates, rejects duplicate keys, and updates existing rates', () => {
     openTestDb();
-    const first = importCsv(
-      'rates.csv',
+    const ratesCsv =
       'date,currency,rate\n' +
-        '2026-01-02,USD,1.0321\n' +
-        '2026-01-02,USD,1.05\n' +
-        '2026-01-03,USD,-1\n' +
-        '2026-01-02,EUR,0.98\n',
-    );
+      '2026-01-02,USD,1.0321\n' +
+      '2026-01-02,USD,1.05\n' +
+      '2026-01-03,USD,-1\n' +
+      '2026-01-02,EUR,0.98\n';
+    const first = importCsv('rates.csv', ratesCsv);
 
     expect(first.status).toBe('imported');
     expect(first.total).toBe(4);
@@ -55,14 +54,35 @@ describe('FX-rate import', () => {
 
     const unchanged = importCsv('rates-copy.csv', 'date,currency,rate\n2026-01-02,USD,1.0321\n');
     expect(unchanged.inserted).toBe(0);
-    expect(unchanged.updated).toBe(0);
+    expect(unchanged.updated).toBe(1);
+    expect(unchanged.skipped).toBe(0);
 
-    const changed = importCsv('rates-update.csv', 'date,currency,rate\n2026-01-02,USD,1.04\n');
-    expect(changed.inserted).toBe(0);
-    expect(changed.updated).toBe(1);
+    const byteIdentical = importCsv('rates-renamed.csv', ratesCsv);
+    expect(byteIdentical.status).toBe('skipped_duplicate');
+    expect(byteIdentical.inserted).toBe(0);
+    expect(byteIdentical.updated).toBe(0);
+    expect(byteIdentical.skipped).toBe(4);
+
+    const existingWithDifferentData = importCsv('rates-existing.csv', 'date,currency,rate\n2026-01-02,USD,1.04\n');
+    expect(existingWithDifferentData.inserted).toBe(0);
+    expect(existingWithDifferentData.updated).toBe(1);
+    expect(existingWithDifferentData.skipped).toBe(0);
     expect(db.prepare('SELECT rate, source_file FROM fx_rates WHERE rate_date = ? AND currency = ?').get('2026-01-02', 'USD')).toEqual({
       rate: 1.04,
-      source_file: 'rates-update.csv',
+      source_file: 'rates-existing.csv',
+    });
+
+    const mixed = importCsv(
+      'rates-mixed.csv',
+      'date,currency,rate\n2026-01-02,USD,1.04\n2026-01-04,USD,1.05\n',
+    );
+    expect(mixed.inserted).toBe(1);
+    expect(mixed.updated).toBe(1);
+    expect(mixed.skipped).toBe(0);
+    expect(db.prepare('SELECT rate_date, currency, rate FROM fx_rates ORDER BY rate_date, currency').all()).toContainEqual({
+      rate_date: '2026-01-04',
+      currency: 'USD',
+      rate: 1.05,
     });
   });
 });

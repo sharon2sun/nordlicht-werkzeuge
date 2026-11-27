@@ -1,15 +1,9 @@
 import type Database from 'better-sqlite3';
 import { decodeText } from '../parsers/csv-de';
-import { parseBankTransactionRow, type BankTransactionRecord } from '../parsers/bank-transactions';
+import { parseBankTransactionRow } from '../parsers/bank-transactions';
 import { findJsonRecords } from '../parsers/json';
 import type { RowError } from '../types';
 import type { HandlerOutput, UploadedFile } from './import';
-
-const DATA_COLUMNS: [string, keyof BankTransactionRecord][] = [
-  ['booking_date', 'bookingDate'], ['value_date', 'valueDate'], ['amount_cents', 'amountCents'],
-  ['currency', 'currency'], ['counterparty_name', 'counterpartyName'],
-  ['counterparty_iban', 'counterpartyIban'], ['reference', 'reference'],
-];
 
 export function importBankTransactions(db: Database.Database, file: UploadedFile, runId: number): HandlerOutput {
   const json: unknown = JSON.parse(decodeText(file.buffer));
@@ -46,10 +40,10 @@ export function importBankTransactions(db: Database.Database, file: UploadedFile
     `UPDATE invoices SET reconcile_status='pending', reconcile_reason=NULL WHERE invoice_no=?`,
   );
   const deleteReconciliations = db.prepare('DELETE FROM reconciliations WHERE tx_id = ?');
-
   const firstSeen = new Map<string, number>();
   let inserted = 0;
   let updated = 0;
+  let skipped = 0;
 
   records.forEach((value, index) => {
     const rowNumber = index + 1;
@@ -72,14 +66,13 @@ export function importBankTransactions(db: Database.Database, file: UploadedFile
       return;
     }
     firstSeen.set(record.txId, rowNumber);
-    result.issues.forEach((issue) => add(issue.severity, rowNumber, issue.field, issue.message, issue.rawValue));
 
     const existing = find.get(record.txId) as Record<string, unknown> | undefined;
     const params = { ...record, runId, sourceFile: file.fileName, sourceRow: rowNumber };
     if (!existing) {
       insert.run(params);
       inserted++;
-    } else if (DATA_COLUMNS.some(([column, field]) => existing[column] !== record[field])) {
+    } else {
       for (const { invoice_no } of linkedInvoices.all(record.txId) as Array<{ invoice_no: string }>) {
         releaseInvoice.run(invoice_no);
       }
@@ -87,8 +80,9 @@ export function importBankTransactions(db: Database.Database, file: UploadedFile
       update.run(params);
       updated++;
     }
+    result.issues.forEach((issue) => add(issue.severity, rowNumber, issue.field, issue.message, issue.rawValue));
   });
 
   errors.sort((a, b) => a.row - b.row);
-  return { total: records.length, inserted, updated, errors };
+  return { total: records.length, inserted, updated, skipped, errors };
 }

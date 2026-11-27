@@ -36,13 +36,14 @@ The app uses `better-sqlite3` and creates `data/agentf.db` by default; `AGENTF_D
 
 Each upload is hashed with SHA-256. If `import_runs` contains the same `file_sha256` and `kind` with status `imported`, the upload is recorded as `skipped_duplicate`; its rows are not reprocessed. A different file is imported in a per-file transaction using entity-specific business keys. There is no `batch_no` or unique `(source_file, source_row)` constraint.
 
-Partners use `partner_no`, accounts use `account_no`, FX rates use `(rate_date, currency)`, and bank transactions use `tx_id`. Changed rows are updated; identical rows are left unchanged.
+Partners use `partner_no`, accounts use `account_no`, FX rates use `(rate_date, currency)`, and bank transactions use `tx_id`. If a key already exists, the complete incoming normalized row replaces the stored row fields. If the key is unseen, the row is inserted.
 
 Invoice conflicts use these rules:
 
-- A stored `corrected` invoice cannot be replaced by an incoming `open` invoice.
-- For two `corrected` versions, an older invoice date is rejected; a newer date replaces the stored version. Same-date identical data is a no-op; same-date differences are flagged for review and the stored version is kept.
-- Other changed versions—including `open` over `open` and `corrected` over `open`—replace the stored data. Thus, upload order can affect changed `open` versions.
+- A `corrected` status wins over `open`, regardless of upload order or invoice date.
+- When statuses are the same, the newer invoice date wins.
+- Completely identical records are a no-op.
+- Equal status and invoice date with differing fields are flagged for manual review.
 
 ### 3.3 Parser Layer as the Sole Locale Boundary
 

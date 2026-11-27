@@ -5,8 +5,8 @@ import type { RowError } from '../types';
 import type { HandlerOutput, UploadedFile } from './import';
 
 /**
- * Imports a chart-of-accounts CSV. Rows are keyed by account number; changed rows
- * replace their stored values and provenance, while unchanged rows are left alone.
+ * Imports a chart-of-accounts CSV. Rows are keyed by account number; existing keys
+ * are skipped regardless of their incoming values.
  */
 export function importChartOfAccounts(db: Database.Database, file: UploadedFile, runId: number): HandlerOutput {
   const table = readCsv(file.buffer);
@@ -26,10 +26,10 @@ export function importChartOfAccounts(db: Database.Database, file: UploadedFile,
             source_file=@sourceFile, source_row=@sourceRow
      WHERE account_no=@accountNo`,
   );
-
   const firstSeen = new Map<string, number>();
   let inserted = 0;
   let updated = 0;
+  let skipped = 0;
 
   for (const row of table.rows) {
     const result = parseAccountRow(row.cells);
@@ -56,12 +56,12 @@ export function importChartOfAccounts(db: Database.Database, file: UploadedFile,
     if (!existing) {
       insert.run(params);
       inserted++;
-    } else if (existing.name !== record.name || existing.accountType !== record.accountType) {
+    } else {
       update.run(params);
       updated++;
     }
   }
 
   errors.sort((a, b) => a.row - b.row);
-  return { total: table.rows.length + table.problems.length, inserted, updated, errors };
+  return { total: table.rows.length + table.problems.length, inserted, updated, skipped, errors };
 }

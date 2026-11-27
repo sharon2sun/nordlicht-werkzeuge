@@ -22,6 +22,7 @@ CREATE TABLE import_runs (
   total_rows    INTEGER NOT NULL DEFAULT 0,
   inserted_rows INTEGER NOT NULL DEFAULT 0,
   updated_rows  INTEGER NOT NULL DEFAULT 0,
+  skipped_rows  INTEGER NOT NULL DEFAULT 0,
   rejected_rows INTEGER NOT NULL DEFAULT 0,
   errors_json   TEXT    NOT NULL DEFAULT '[]',  -- [{severity,file,row,field,message,rawValue}]
   message       TEXT,
@@ -78,8 +79,8 @@ CREATE TABLE invoices (
   description   TEXT,                      -- Beschreibung
   status        TEXT NOT NULL CHECK (status IN ('open','corrected')),
   revision      INTEGER NOT NULL DEFAULT 1, -- +1 each time a newer record overwrites the row
-  -- Upload order is not trusted (see decision log). Two 'corrected' records with the same
-  -- invoice date cannot be ordered: the stored row is kept and flagged for a human.
+  -- Upload order is not trusted (see decision log). Corrected beats open; among equal
+  -- statuses, the newer invoice date wins. Equal status/date conflicts are flagged for review.
   needs_review  INTEGER NOT NULL DEFAULT 0 CHECK (needs_review IN (0,1)),
   review_reason TEXT,
   reconcile_status TEXT CHECK (reconcile_status IS NULL OR reconcile_status IN ('pending','success','error')),

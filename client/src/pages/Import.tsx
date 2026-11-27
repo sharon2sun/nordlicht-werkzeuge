@@ -141,10 +141,10 @@ function OrderRule() {
           number already in the database, the incoming row is evaluated against the stored version:
         </p>
         <ul className="list-disc space-y-1 pl-5">
-          <li>An <span className="font-mono">open</span> record that arrives after a <span className="font-mono">corrected</span> record for the same invoice number is rejected.</li>
-          <li>Two <span className="font-mono">corrected</span> records with different invoice dates: the later date wins and overwrites.</li>
-          <li>Two <span className="font-mono">corrected</span> records with the same invoice date: the stored record stays and the invoice is flagged for manual review, unless every field is identical, in which case nothing happens.</li>
-          <li>A changed <span className="font-mono">open</span> record overwrites a stored <span className="font-mono">open</span> record, so upload order can affect which open version is kept.</li>
+          <li>When the stored and incoming statuses differ, <span className="font-mono">corrected</span> always wins over <span className="font-mono">open</span>, regardless of upload order or invoice date.</li>
+          <li>When statuses are the same, the newer invoice date wins.</li>
+          <li>If every field is identical, no update is made and no error or duplicate warning is shown.</li>
+          <li>If status and invoice date are identical but other fields differ, the invoice is kept and flagged for manual review.</li>
         </ul>
       </div>
     </details>
@@ -165,10 +165,11 @@ function ResultCard({ r }: { r: ImportResult }) {
       </header>
       {r.message && <p className="px-4 pt-3 text-sm text-muted">{r.message}</p>}
       {r.status !== 'failed' && (
-        <dl className="grid grid-cols-2 gap-4 px-4 py-4 text-sm sm:grid-cols-5">
+        <dl className="grid grid-cols-2 gap-4 px-4 py-4 text-sm sm:grid-cols-6">
           <Stat label="Rows read" value={r.total} />
           <Stat label="Inserted" value={r.inserted} />
           <Stat label="Updated" value={r.updated} />
+          <Stat label="Skipped" value={r.skipped} />
           <Stat label="Rejected" value={r.rejected} tone={r.rejected > 0 ? 'reject' : undefined} />
           <Stat label="Needs review" value={r.flagged} tone={r.flagged > 0 ? 'warn' : undefined} />
         </dl>
