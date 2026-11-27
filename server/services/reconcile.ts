@@ -66,7 +66,7 @@ export function getReconcileDashboard(db: Database.Database): ReconcileDashboard
     db,
     `SELECT COUNT(*) AS count FROM invoices WHERE reconcile_status IS NOT 'success'`,
   );
-  const invoiceConflicts = rowCount(db, 'SELECT COUNT(*) AS count FROM invoices WHERE needs_review=1');
+  const invoiceConflicts = rowCount(db, 'SELECT COUNT(*) AS count FROM invoices WHERE needs_review=TRUE');
   const weakMatches = rowCount(
     db,
     `SELECT
@@ -134,7 +134,7 @@ export function getUnpaidInvoicesPage(
   eligibleOnly = false,
 ): PaginatedRows<UnpaidInvoice> {
   const where = eligibleOnly
-    ? `reconcile_status IS NOT 'success' AND needs_review=0`
+    ? `reconcile_status IS NOT 'success' AND needs_review=FALSE`
     : `reconcile_status IS NOT 'success'`;
   const total = rowCount(db, `SELECT COUNT(*) AS count FROM invoices WHERE ${where}`);
   const page = pageBounds(total, requestedPage);
@@ -145,7 +145,7 @@ export function getUnpaidInvoicesPage(
             due_date AS dueDate, gross_cents AS amountCents, currency, status,
             source_file AS sourceFile, source_row AS sourceRow,
             reconcile_status AS reconcileStatus, reconcile_reason AS reconcileReason,
-            needs_review AS needsReview, review_reason AS reviewReason
+            needs_review = TRUE AS needsReview, review_reason AS reviewReason
      FROM invoices WHERE ${where}
      ORDER BY ${dateColumn} IS NULL, ${dateColumn} ${direction}, invoice_no ${direction}
      LIMIT ? OFFSET ?`,
@@ -161,14 +161,14 @@ export function getUnpaidInvoicesPage(
     sourceRow: number;
     reconcileStatus: ReconcileStatus | null;
     reconcileReason: string | null;
-    needsReview: number;
+    needsReview: 0 | 1;
     reviewReason: string | null;
   }>;
 
   return {
     rows: rows.map(({ sourceFile, sourceRow, needsReview, ...row }) => ({
       ...row,
-      needsReview: needsReview === 1,
+      needsReview: Boolean(needsReview),
       source: source(sourceFile, sourceRow),
     })),
     ...page,
@@ -259,7 +259,7 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
               i.gross_cents, p.iban AS partner_iban,
               i.source_file, i.source_row
        FROM invoices i LEFT JOIN partners p ON p.partner_no=i.partner_no
-       WHERE i.reconcile_status IS NOT 'success' AND i.needs_review=0
+       WHERE i.reconcile_status IS NOT 'success' AND i.needs_review=FALSE
          AND i.status IN ('open','corrected')
        ORDER BY i.invoice_date, i.invoice_no`,
     ).all() as InvoiceCandidate[];
@@ -432,7 +432,7 @@ export function confirmManualReconciliation(db: Database.Database, input: unknow
     const invoiceRows = db.prepare(
       `SELECT invoice_no FROM invoices
        WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})
-         AND reconcile_status IS NOT 'success' AND needs_review=0
+         AND reconcile_status IS NOT 'success' AND needs_review=FALSE
          AND status IN ('open','corrected')`,
     ).all(...invoiceNos) as Array<{ invoice_no: string }>;
     if (invoiceRows.length !== invoiceNos.length) {

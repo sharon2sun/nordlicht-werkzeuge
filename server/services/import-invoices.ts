@@ -32,7 +32,7 @@ export function importInvoices(db: Database.Database, file: UploadedFile, runId:
     `UPDATE invoices SET partner_no=@partnerNo, doc_type=@docType, invoice_date=@invoiceDate,
             due_date=@dueDate, currency=@currency, net_cents=@netCents, vat_rate=@vatRate,
             vat_cents=@vatCents, gross_cents=@grossCents, description=@description, status=@status,
-            revision=revision+1, needs_review=0, review_reason=NULL,
+            revision=revision+1, needs_review=FALSE, review_reason=NULL,
             reconcile_status='pending', reconcile_reason=NULL,
             import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
      WHERE invoice_no=@invoiceNo`,
@@ -43,7 +43,7 @@ export function importInvoices(db: Database.Database, file: UploadedFile, runId:
   );
   const deleteReconciliations = db.prepare('DELETE FROM reconciliations WHERE invoice_no=?');
   const flagForReview = db.prepare(
-    `UPDATE invoices SET needs_review=1, review_reason=?
+    `UPDATE invoices SET needs_review=TRUE, review_reason=?
      WHERE invoice_no=?`,
   );
 
@@ -172,18 +172,18 @@ export function resolveInvoiceConflict(
   const existing = db.prepare(
     `SELECT needs_review, import_run_id, source_file, source_row FROM invoices WHERE invoice_no=?`,
   ).get(invoiceNo) as {
-    needs_review: number;
+    needs_review: 0 | 1;
     import_run_id: number;
     source_file: string;
     source_row: number;
   } | undefined;
-  if (!existing || existing.needs_review !== 1) {
+  if (!existing || !Boolean(existing.needs_review)) {
     throw new Error('Invoice conflict was not found or has already been resolved.');
   }
 
   if (choice === 'stored') {
     db.prepare(
-      `UPDATE invoices SET needs_review=0, review_reason=NULL
+      `UPDATE invoices SET needs_review=FALSE, review_reason=NULL
        WHERE invoice_no=?`,
     ).run(invoiceNo);
   } else {
@@ -209,7 +209,7 @@ export function resolveInvoiceConflict(
       `UPDATE invoices SET partner_no=@partnerNo, doc_type=@docType, invoice_date=@invoiceDate,
               due_date=@dueDate, currency=@currency, net_cents=@netCents, vat_rate=@vatRate,
               vat_cents=@vatCents, gross_cents=@grossCents, description=@description, status=@status,
-              revision=revision+1, needs_review=0, review_reason=NULL,
+              revision=revision+1, needs_review=FALSE, review_reason=NULL,
               reconcile_status='pending', reconcile_reason=NULL,
               import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
        WHERE invoice_no=@invoiceNo`,

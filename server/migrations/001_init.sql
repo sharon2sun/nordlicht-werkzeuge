@@ -81,7 +81,7 @@ CREATE TABLE invoices (
   revision      INTEGER NOT NULL DEFAULT 1, -- +1 each time a newer record overwrites the row
   -- Upload order is not trusted (see decision log). Corrected beats open; among equal
   -- statuses, the newer invoice date wins. Equal status/date conflicts are flagged for review.
-  needs_review  INTEGER NOT NULL DEFAULT 0 CHECK (needs_review IN (0,1)),
+  needs_review  BOOLEAN NOT NULL DEFAULT FALSE CHECK (needs_review IN (0,1)),
   review_reason TEXT,
   reconcile_status TEXT CHECK (reconcile_status IS NULL OR reconcile_status IN ('pending','success','error')),
   reconcile_reason TEXT,
