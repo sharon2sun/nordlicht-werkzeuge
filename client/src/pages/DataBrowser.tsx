@@ -79,9 +79,7 @@ const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
         { key: 'invoice_date', label: 'Invoice date' },
         { key: 'due_date', label: 'Due date' },
         { key: 'gross_cents', label: 'Gross', format: 'money' },
-        { key: 'currency', label: 'Currency' },
         { key: 'status', label: 'Status' },
-        { key: 'needs_review', label: 'Needs review', format: 'boolean' },
         { key: 'source_row', label: 'Source' },
       ],
     },
@@ -101,10 +99,8 @@ const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
         { key: 'booking_date', label: 'Booking date' },
         { key: 'value_date', label: 'Value date' },
         { key: 'amount_cents', label: 'Amount', format: 'money' },
-        { key: 'currency', label: 'Currency' },
         { key: 'counterparty_name', label: 'Counterparty' },
         { key: 'reference', label: 'Reference' },
-        { key: 'reconcile_status', label: 'Reconciliation' },
         { key: 'source_row', label: 'Source' },
       ],
     },
@@ -133,7 +129,9 @@ export default function DataBrowser() {
   const [sort, setSort] = useState('created_date');
   const [order, setOrder] = useState<Order>('desc');
   const [data, setData] = useState<PaginatedRows<Row> | null>(null);
+  const [counts, setCounts] = useState<Partial<Record<DataKind, number>>>({});
   const [error, setError] = useState<string | null>(null);
+  const [countsError, setCountsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const active = useMemo(() => KINDS.find((item) => item.id === kind)!.config, [kind]);
 
@@ -163,6 +161,28 @@ export default function DataBrowser() {
     return () => controller.abort();
   }, [kind, page, sort, order, search]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    setCountsError(null);
+    Promise.all(KINDS.map(async ({ id }) => {
+      const res = await fetch(`/api/data/${id}?page=1`, { signal: controller.signal });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? `Request failed (${res.status})`);
+      return [id, (json as PaginatedRows<Row>).total] as const;
+    }))
+      .then((entries) => {
+        if (controller.signal.aborted) return;
+        const totals: Partial<Record<DataKind, number>> = {};
+        entries.forEach(([id, total]) => { totals[id] = total; });
+        setCounts(totals);
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setCountsError(err instanceof Error ? err.message : String(err));
+      });
+    return () => controller.abort();
+  }, []);
+
   const toggleSort = (key: string) => {
     setPage(1);
     if (sort === key) setOrder((current) => current === 'desc' ? 'asc' : 'desc');
@@ -183,7 +203,7 @@ export default function DataBrowser() {
         <p className="mt-1 text-sm text-muted">Browse persisted rows by entity.</p>
       </div>
 
-      <div className="flex flex-wrap gap-1 rounded border border-line bg-white p-1" role="tablist" aria-label="Data entity">
+      <div className="grid grid-cols-5 gap-1 rounded border border-line bg-white p-1" role="tablist" aria-label="Data entity">
         {KINDS.map(({ id, config }) => (
           <button
             key={id}
@@ -191,16 +211,17 @@ export default function DataBrowser() {
             role="tab"
             aria-selected={kind === id}
             onClick={() => setKind(id)}
-            className={`rounded px-3 py-2 text-sm ${kind === id ? 'bg-aurora-tint font-medium text-aurora-dark' : 'text-muted hover:text-ink'}`}
+            className={`w-full min-w-0 rounded px-1.5 py-2 text-center text-xs leading-tight sm:text-sm ${kind === id ? 'bg-aurora-tint font-medium text-aurora-dark' : 'text-muted hover:text-ink'}`}
           >
-            {config.label}
+            <span className="block">{config.label}</span>
+            <span className="mt-1 block text-xs">{counts[id] ?? '…'}</span>
           </button>
         ))}
       </div>
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <label className="block min-w-72">
-          <span className="mb-1 block text-xs font-medium text-muted">Search primary key: {active.primaryKeyLabel}</span>
+          <span className="mb-1 block text-xs font-medium text-muted">Search primary key (case-insensitive, partial match): {active.primaryKeyLabel}</span>
           <input
             type="search"
             value={search}
@@ -213,6 +234,7 @@ export default function DataBrowser() {
       </div>
 
       {error && <p role="alert" className="rounded bg-reject-tint px-4 py-3 text-sm text-reject">{error}</p>}
+      {countsError && <p role="alert" className="rounded bg-reject-tint px-4 py-3 text-sm text-reject">Unable to load tab counts: {countsError}</p>}
 
       <div className="overflow-x-auto rounded border border-line bg-white">
         <table className="w-full text-left text-sm">

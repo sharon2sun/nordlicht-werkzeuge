@@ -12,6 +12,8 @@ interface DataConfig {
   query: (search: string) => { sql: string; params: unknown[] };
 }
 
+const contains = (column: string) => `instr(lower(${column}), lower(?)) > 0`;
+
 const configs: Record<DataKind, DataConfig> = {
   partners: {
     primaryKey: 'partner_no',
@@ -22,7 +24,7 @@ const configs: Record<DataKind, DataConfig> = {
       sql: `SELECT partner_no, partner_type, type_raw, name, country, vat_id, vat_id_raw,
                    vat_status, iban, email, contact_person, city, created_date,
                    source_file, source_row
-            FROM partners${search ? ' WHERE partner_no=?' : ''}`,
+            FROM partners${search ? ` WHERE ${contains('partner_no')}` : ''}`,
       params: search ? [search] : [],
     }),
   },
@@ -33,7 +35,7 @@ const configs: Record<DataKind, DataConfig> = {
     allowedSorts: ['account_no'],
     query: (search) => ({
       sql: `SELECT account_no, name, account_type, source_file, source_row
-            FROM accounts${search ? ' WHERE account_no=?' : ''}`,
+            FROM accounts${search ? ` WHERE ${contains('account_no')}` : ''}`,
       params: search ? [search] : [],
     }),
   },
@@ -50,15 +52,17 @@ const configs: Record<DataKind, DataConfig> = {
         };
       }
       if (search.includes(',')) {
-        const [rateDate, currency] = search.split(',').map((value) => value.trim());
+        const [rateDate = '', currency = ''] = search.split(',').map((value) => value.trim());
         return {
-          sql: 'SELECT rate_date, currency, rate, source_file, source_row FROM fx_rates WHERE rate_date=? AND currency=?',
+          sql: `SELECT rate_date, currency, rate, source_file, source_row
+                FROM fx_rates WHERE ${contains('rate_date')} AND ${contains('currency')}`,
           params: [rateDate, currency],
         };
       }
       return {
-        sql: 'SELECT rate_date, currency, rate, source_file, source_row FROM fx_rates WHERE rate_date=?',
-        params: [search],
+        sql: `SELECT rate_date, currency, rate, source_file, source_row
+              FROM fx_rates WHERE ${contains('rate_date')} OR ${contains('currency')}`,
+        params: [search, search],
       };
     },
   },
@@ -72,7 +76,7 @@ const configs: Record<DataKind, DataConfig> = {
                    net_cents, vat_rate, vat_cents, gross_cents, description, status,
                    revision, needs_review, review_reason, reconcile_status, reconcile_reason,
                    source_file, source_row
-            FROM invoices${search ? ' WHERE invoice_no=?' : ''}`,
+            FROM invoices${search ? ` WHERE ${contains('invoice_no')}` : ''}`,
       params: search ? [search] : [],
     }),
   },
@@ -85,7 +89,7 @@ const configs: Record<DataKind, DataConfig> = {
       sql: `SELECT tx_id, booking_date, value_date, amount_cents, currency,
                    amount_eur_cents, fx_rate, counterparty_name, counterparty_iban,
                    reference, reconcile_status, reconcile_reason, source_file, source_row
-            FROM bank_transactions${search ? ' WHERE tx_id=?' : ''}`,
+            FROM bank_transactions${search ? ` WHERE ${contains('tx_id')}` : ''}`,
       params: search ? [search] : [],
     }),
   },

@@ -39,6 +39,7 @@ describe('uploaded data browser', () => {
     expect(partners.total).toBe(2);
     expect(partners.rows.map((row) => row.partner_no)).toEqual(['K00002', 'K00001']);
     expect(getDataPage(db, 'partners', 1, 'created_date', 'desc', 'K00001').rows).toHaveLength(1);
+    expect(getDataPage(db, 'partners', 1, 'created_date', 'desc', 'k00001').rows.map((row) => row.partner_no)).toEqual(['K00001']);
 
     db.prepare(
       `INSERT INTO invoices
@@ -50,6 +51,7 @@ describe('uploaded data browser', () => {
     const invoices = getDataPage(db, 'invoices', 1, 'invoice_date', 'desc', '');
     expect(invoices.rows[0].invoice_no).toBe('RE-1');
     expect(getDataPage(db, 'invoices', 1, 'invoice_date', 'asc', 'RE-1').rows).toHaveLength(1);
+    expect(getDataPage(db, 'invoices', 1, 'invoice_date', 'asc', 're-').rows.map((row) => row.invoice_no)).toEqual(['RE-1']);
   });
 
   it('supports account number, composite FX key, and transaction ID searches', () => {
@@ -70,8 +72,12 @@ describe('uploaded data browser', () => {
     ).run(runId);
 
     expect(getDataPage(db, 'accounts', 1, 'account_no', 'desc', '00120').rows).toHaveLength(1);
+    expect(getDataPage(db, 'accounts', 1, 'account_no', 'desc', '120').rows.map((row) => row.account_no)).toEqual(['00120']);
     expect(getDataPage(db, 'fx_rates', 1, 'rate_date', 'desc', '2026-01-02,USD').rows).toHaveLength(1);
+    expect(getDataPage(db, 'fx_rates', 1, 'rate_date', 'desc', '2026-01,usd').rows).toHaveLength(1);
+    expect(getDataPage(db, 'fx_rates', 1, 'rate_date', 'desc', 'usd').rows).toHaveLength(1);
     expect(getDataPage(db, 'bank_transactions', 1, 'booking_date', 'desc', 'TX-1').rows).toHaveLength(1);
+    expect(getDataPage(db, 'bank_transactions', 1, 'booking_date', 'desc', 'tx-').rows).toHaveLength(1);
   });
 
   it('paginates 100 rows and keeps a stable primary-key order', () => {

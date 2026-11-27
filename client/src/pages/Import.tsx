@@ -197,6 +197,7 @@ function ErrorTable({ errors }: { errors: RowError[] }) {
   const [activeChoice, setActiveChoice] = useState<'stored' | 'incoming' | null>(null);
   const [resolving, setResolving] = useState(false);
   const [resolveError, setResolveError] = useState<string | null>(null);
+  const hasInvoiceConflicts = errors.some((error) => error.invoiceConflict !== undefined);
   const rejected = errors.filter((e) => e.severity === 'rejected').length;
   const flagged = errors.length - rejected;
   const parts = [
@@ -301,7 +302,7 @@ function ErrorTable({ errors }: { errors: RowError[] }) {
               <th className="py-1 pr-4 font-medium">Field</th>
               <th className="py-1 pr-4 font-medium">Problem</th>
               <th className="py-1 font-medium">Value</th>
-              <th className="py-1 font-medium">Action</th>
+              {hasInvoiceConflicts && <th className="py-1 font-medium">Action</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
@@ -317,21 +318,23 @@ function ErrorTable({ errors }: { errors: RowError[] }) {
                 <td className="py-1.5 pr-4 font-mono text-xs">{e.field}</td>
                 <td className="py-1.5 pr-4">{e.message}</td>
                 <td className="py-1.5 font-mono text-xs text-muted">{e.rawValue ?? '(empty)'}</td>
-                <td className="py-1.5 pl-2">
-                  {e.invoiceConflict && (
-                    resolved.has(e.invoiceConflict.invoiceNo) ? (
-                      <span className="text-xs text-aurora-dark">Resolved</span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="rounded border border-warn px-2 py-1 text-xs font-medium text-warn hover:bg-warn-tint"
-                        onClick={() => { setActiveChoice(null); setResolveError(null); setActiveConflict(e.invoiceConflict ?? null); }}
-                      >
-                        Review
-                      </button>
-                    )
-                  )}
-                </td>
+                {hasInvoiceConflicts && (
+                  <td className="py-1.5 pl-2">
+                    {e.invoiceConflict && (
+                      resolved.has(e.invoiceConflict.invoiceNo) ? (
+                        <span className="text-xs text-aurora-dark">Resolved</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="rounded border border-warn px-2 py-1 text-xs font-medium text-warn hover:bg-warn-tint"
+                          onClick={() => { setActiveChoice(null); setResolveError(null); setActiveConflict(e.invoiceConflict ?? null); }}
+                        >
+                          Review
+                        </button>
+                      )
+                    )}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
