@@ -339,6 +339,11 @@ describe('reconciliation', () => {
       invoices: 2,
       matched: 1,
     });
+    expect(getReconcileDashboard(db).summary).toMatchObject({
+      matched: 1,
+      matchedReconciliations: 2,
+    });
+    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc').total).toBe(2);
 
     const matchId = (db.prepare(
       `SELECT id FROM reconciliations WHERE tx_id='TX-5' AND invoice_no='INV-5'`,

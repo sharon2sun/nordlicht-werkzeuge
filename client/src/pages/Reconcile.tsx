@@ -262,9 +262,8 @@ function Ready({
         <Stat label="Partners" value={s.partners} />
         <Stat label="Accounts" value={s.accounts} />
         <Stat label="FX rates" value={s.fxRates} />
-        <Stat label="Invoices" value={s.invoices} />
-        <Stat label="Bank transactions" value={s.bankTransactions} />
-        <Stat label="Matched" value={s.matched} />
+        <Stat label="Total invoices" value={s.invoices} />
+        <Stat label="Total bank transactions" value={s.bankTransactions} />
       </dl>
 
       {s.bankTransactions === 0 && (

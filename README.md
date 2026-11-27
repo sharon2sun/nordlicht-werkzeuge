@@ -143,4 +143,5 @@ To start fresh, stop the app and back up, then remove the active SQLite database
 - [Import](docs/Screenshot-Import.pdf)
 - [Before reconciliation](docs/Screenshot-beforeReconciliation.pdf)
 - [After reconciliation](docs/Screenshot-afterReconciliation.pdf)
+- [Matched detail](docs/Screenshot-MatchedDetail.pdf)
 - [Data](docs/Screenshot-UploadeData.pdf)
