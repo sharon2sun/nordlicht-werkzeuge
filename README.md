@@ -112,14 +112,17 @@ The database file (data/agentf.db) is created automatically on first run. No set
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | /api/health | Health check; returns `{ "ok": true }` |
-| POST | /api/import | Multipart upload with `kind` and exactly one file in the `files` field; imports that entity type |
+| POST | /api/import | Multipart upload with `kind` (`partners`, `chart_of_accounts`, `fx_rates`, `invoices`, or `bank_transactions`) and exactly one file in the `files` field; max file size 20 MB |
 | GET | /api/import-runs | Latest 100 import runs, including row counts and errors |
+| GET | /api/data/:kind?page=1&sort=...&order=desc&search=... | Paginated data rows (100 per page) for `partners`, `accounts`, `fx_rates`, `invoices`, or `bank_transactions`; optional case-insensitive partial-key search (FX rates search by `rate_date`). Sort fields: `created_date`, `account_no`, `rate_date`, `invoice_date`/`due_date`, or `booking_date`/`value_date`, respectively |
 | GET | /api/reconcile | Dashboard summary counts |
-| GET | /api/reconcile/unmatched?page=1&sort=bookingDate&order=desc | Returns `{rows,page,pageSize,total}`; 100 per page; `order=asc\|desc` |
-| GET | /api/reconcile/unpaid?page=1&sort=invoiceDate&order=desc | Returns `{rows,page,pageSize,total}`; 100 per page; `sort=invoiceDate\|dueDate`, `order=asc\|desc`; optional `eligibleOnly=true\|false` |
+| GET | /api/reconcile/unmatched?page=1&sort=bookingDate&order=desc&search=... | Returns `{rows,page,pageSize,total}`; 100 per page; optional case-insensitive partial transaction-ID search; comma-separated search terms are supported |
+| GET | /api/reconcile/unpaid?page=1&sort=invoiceDate&order=desc&eligibleOnly=false&search=... | Returns `{rows,page,pageSize,total}`; 100 per page; `sort=invoiceDate\|dueDate`, `order=asc\|desc`; optional eligibility filter and partial invoice-number search; comma-separated search terms are supported |
 | GET | /api/reconcile/matched?page=1&sort=matchedDate&order=desc | Returns `{rows,page,pageSize,total}`; 100 per page; `sort=bookingDate\|invoiceDate\|matchedDate`, `order=asc\|desc` |
+| GET | /api/reconcile/matched/:id | Details for a matched reconciliation, including its related invoices, transactions, and explanation |
 | POST | /api/reconcile | Run reconciliation on eligible records; returns updated dashboard summary |
-| POST | /api/reconcile/confirm | Confirm a manual match; JSON body: `{ "txIds": [], "invoiceNos": [], "explanation": "..." }` |
+| POST | /api/reconcile/confirm | Confirm a manual match; JSON body: `{ "txIds": [], "invoiceNos": [], "explanation": "..." }`; explanation is required; select one transaction with one or more invoices, or one invoice with one or more transactions |
+| POST | /api/invoices/:invoiceNo/conflict/resolve | Resolve an invoice import conflict; JSON body uses `"choice": "stored"` or `"choice": "incoming"` (include the incoming row when choosing incoming) |
 
 ## Evaluation Criteria Mapping
 
@@ -127,11 +130,18 @@ The database file (data/agentf.db) is created automatically on first run. No set
 |-----------|------------------------------|
 | Incremental idempotent import | File hash dedup plus INSERT OR REPLACE on business key (invoice_no, partner_no) |
 | Traceability | Every row stores source_file and source_row; reconciliation lists display source file and row |
-| Database setup | The server applies pending migrations on startup; `npm run migrate` applies them explicitly |
+| Database setup | The server applies pending migrations on startup |
 | Data security | All processing local, SQLite file never leaves machine, no external API calls |
 | Error handling UX | Rejected rows show exact file, row number, field, and human-readable reason |
 
 ## Reset Data
 
 To start fresh, stop the app and back up, then remove the active SQLite database file. By default it is `data/agentf.db`. The next app start creates the database and applies the schema migrations. Removing the database permanently deletes its imported data.
+
+## Screenshots
+
+- [Import](docs/Screenshot-Import.pdf)
+- [Before reconciliation](docs/Screenshot-beforeReconciliation.pdf)
+- [After reconciliation](docs/Screenshot-afterReconciliation.pdf)
+- [Data](docs/Screenshot-UploadeData.pdf)
 READMEEOF
