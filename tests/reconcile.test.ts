@@ -173,6 +173,39 @@ describe('reconciliation', () => {
     expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 1 });
   });
 
+  it('reports a referenced invoice number missing from the database instead of an IBAN ambiguity', () => {
+    openTestDb();
+    addPartner('K1', 'DE89370400440532013000');
+    addInvoice('RE-2026-00001', 'K1', 4000);
+    addInvoice('RE-2026-00002', 'K1', 6000);
+    addTransaction('TX-1', 5000, {
+      iban: 'DE89370400440532013000',
+      reference: 'Payment RE-2026-99999',
+    });
+
+    runReconciliation(db);
+
+    expect(db.prepare('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?').get('TX-1')).toEqual({
+      reconcile_status: 'error',
+      reconcile_reason: 'Invoice number RE-2026-99999 in the bank reference was not found in the system.',
+    });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
+  });
+
+  it('matches a punctuation variant of a stored invoice number by reference', () => {
+    openTestDb();
+    addPartner('K1');
+    addInvoice('RE-2026-00001', 'K1', 4000);
+    addTransaction('TX-1', 5000, { reference: 'Payment RE2026-00001' });
+
+    runReconciliation(db);
+
+    expect(db.prepare('SELECT invoice_no, method FROM reconciliations WHERE tx_id=?').get('TX-1')).toEqual({
+      invoice_no: 'RE-2026-00001',
+      method: 'reference',
+    });
+  });
+
   it('matches every referenced invoice when their combined amount equals the transaction', () => {
     openTestDb();
     addInvoice('INV-1', 'K1', 4000);

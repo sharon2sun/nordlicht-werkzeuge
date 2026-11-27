@@ -315,6 +315,16 @@ function referenceContainsInvoice(reference: string | null, invoiceNo: string): 
   return new RegExp(`(^|[^A-Za-z0-9])${escapeRegex(invoiceNo)}(?![A-Za-z0-9])`).test(reference);
 }
 
+function extractReferenceInvoiceNumbers(reference: string | null): string[] {
+  if (!reference) return [];
+  const pattern = /(^|[^A-Za-z0-9])([A-Z]{1,6}-?[A-Z0-9]+(?:-[A-Z0-9]+)+)(?![A-Za-z0-9])/gi;
+  return [...new Set([...reference.matchAll(pattern)].map((match) => match[2]))];
+}
+
+function normalizeInvoiceNumber(invoiceNo: string): string {
+  return invoiceNo.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+}
+
 function daysBetween(left: string, right: string): number {
   const leftTime = Date.parse(`${left}T00:00:00Z`);
   const rightTime = Date.parse(`${right}T00:00:00Z`);
@@ -375,6 +385,12 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
          AND i.status IN ('open','corrected')
        ORDER BY i.invoice_date, i.invoice_no`,
     ).all() as InvoiceCandidate[];
+    const knownInvoiceNumbers = db.prepare('SELECT invoice_no FROM invoices').all() as Array<{ invoice_no: string }>;
+    const invoiceNumbersByNormalized = new Map<string, string[]>();
+    for (const { invoice_no } of knownInvoiceNumbers) {
+      const normalized = normalizeInvoiceNumber(invoice_no);
+      invoiceNumbersByNormalized.set(normalized, [...(invoiceNumbersByNormalized.get(normalized) ?? []), invoice_no]);
+    }
     const transactions = db.prepare(
       `SELECT tx_id, booking_date, amount_cents, currency, amount_eur_cents, fx_rate,
               counterparty_name, counterparty_iban, reference, source_file, source_row
@@ -389,7 +405,7 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
     const availableInvoices = new Map(invoices.map((invoice) => [invoice.invoice_no, invoice]));
     const unassignedTransactions = new Map(txCandidates.map((transaction) => [transaction.tx_id, transaction]));
     const issues = new Map<string, string>();
-    const referenceAmountMismatches = new Set<string>();
+    const blockedByReference = new Set<string>();
     const insertMatch = db.prepare(
       `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
        VALUES (?, ?, ?, 'matched', ?)`,
@@ -410,9 +426,30 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
     };
 
     for (const transaction of txCandidates) {
-      const candidates = [...availableInvoices.values()].filter((invoice) =>
-        referenceContainsInvoice(transaction.reference, invoice.invoice_no),
+      const referenceInvoiceNumbers = extractReferenceInvoiceNumbers(transaction.reference);
+      const missingInvoiceNumbers = referenceInvoiceNumbers.filter(
+        (invoiceNo) => !invoiceNumbersByNormalized.has(normalizeInvoiceNumber(invoiceNo)),
       );
+      if (missingInvoiceNumbers.length > 0) {
+        const reason = missingInvoiceNumbers.length === 1
+          ? `Invoice number ${missingInvoiceNumbers[0]} in the bank reference was not found in the system.`
+          : `Invoice numbers ${missingInvoiceNumbers.join(', ')} in the bank reference were not found in the system.`;
+        issues.set(transaction.tx_id, reason);
+        blockedByReference.add(transaction.tx_id);
+        continue;
+      }
+
+      const candidates = [...availableInvoices.values()].filter((invoice) => {
+        if (referenceContainsInvoice(transaction.reference, invoice.invoice_no)) return true;
+        const normalizedInvoiceNo = normalizeInvoiceNumber(invoice.invoice_no);
+        return referenceInvoiceNumbers.some((referenceInvoiceNo) => {
+          const normalizedReferenceNo = normalizeInvoiceNumber(referenceInvoiceNo);
+          const storedMatches = invoiceNumbersByNormalized.get(normalizedReferenceNo) ?? [];
+          return normalizedReferenceNo === normalizedInvoiceNo
+            && storedMatches.length === 1
+            && storedMatches[0] === invoice.invoice_no;
+        });
+      });
       if (candidates.length === 1) {
         const invoice = candidates[0];
         confirm(transaction, invoice, 'reference', `Invoice number ${invoice.invoice_no} appears in the bank reference.`);
@@ -424,13 +461,13 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
           }
         } else {
           issues.set(transaction.tx_id, 'The reference lists multiple invoices, but their combined amount or currency does not match the transaction.');
-          referenceAmountMismatches.add(transaction.tx_id);
+          blockedByReference.add(transaction.tx_id);
         }
       }
     }
 
     for (const transaction of [...unassignedTransactions.values()]) {
-      if (referenceAmountMismatches.has(transaction.tx_id)) continue;
+      if (blockedByReference.has(transaction.tx_id)) continue;
       if (!transaction.counterparty_iban) continue;
       const candidates = [...availableInvoices.values()].filter(
         (invoice) => invoice.partner_iban === transaction.counterparty_iban,
@@ -450,7 +487,7 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
     }
 
     for (const transaction of [...unassignedTransactions.values()]) {
-      if (referenceAmountMismatches.has(transaction.tx_id)) continue;
+      if (blockedByReference.has(transaction.tx_id)) continue;
       const candidates = [...availableInvoices.values()].filter((invoice) => {
         const date = invoice.due_date ?? invoice.invoice_date;
         return invoice.currency === 'EUR'

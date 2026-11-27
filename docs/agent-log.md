@@ -35,7 +35,7 @@
 - Walked through reconciliation matching hierarchy: reference field parsing → IBAN matching → amount/date heuristic → manual fallback
 - Explained why 1:N and N:1 relationships exist between bank transactions and invoices (partial payments, bundled payments)
 - For a reference containing multiple invoice numbers, automatic 1:N matching is allowed only when the referenced invoices use one currency and their combined amount matches the transaction; EUR invoices may be compared against the transaction's EUR-converted amount. Mixed currencies or a total mismatch require manual review and must not fall through to IBAN or amount/date matching.
-- Defined the reconciliations junction table as the core of the matching engine
+- If a recognizable invoice number in a bank reference is absent from the invoice database, report that explicitly. Punctuation-only variants may match a stored invoice number when that normalized identifier is unique.
 
 **My Direction:** I used this session to build my own domain knowledge before designing the schema. I asked follow-up questions about edge cases: what happens when a corrected invoice's new amount is less than what was already paid? The agent's answer shaped the `needs_review` status in the reconciliations table.
 
