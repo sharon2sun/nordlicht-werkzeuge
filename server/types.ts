@@ -157,3 +157,5 @@ export interface PaginatedRows<T> {
   pageSize: number;
   total: number;
 }
+
+export type DataKind = 'partners' | 'accounts' | 'fx_rates' | 'invoices' | 'bank_transactions';

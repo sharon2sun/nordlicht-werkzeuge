@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import type Database from 'better-sqlite3';
 import { importFile } from './services/import';
+import { getDataPage } from './services/data-browser';
 import { resolveInvoiceConflict } from './services/import-invoices';
 import {
   confirmManualReconciliation,
@@ -85,6 +86,24 @@ export function createRouter(db: Database.Database): Router {
       )
       .all() as Array<Record<string, unknown> & { errorsJson: string }>;
     res.json({ runs: rows.map(({ errorsJson, ...r }) => ({ ...r, errors: JSON.parse(errorsJson) })) });
+  });
+
+  api.get('/data/:kind', (req, res) => {
+    const page = typeof req.query.page === 'string' && /^\d+$/.test(req.query.page)
+      ? Number(req.query.page)
+      : 1;
+    const order = req.query.order;
+    if (order !== undefined && order !== 'asc' && order !== 'desc') {
+      return res.status(400).json({ error: 'Order must be "asc" or "desc".' });
+    }
+    const sort = typeof req.query.sort === 'string' ? req.query.sort : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    try {
+      res.json(getDataPage(db, req.params.kind, page, sort, order === 'asc' ? 'asc' : 'desc', search));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not load data.';
+      res.status(400).json({ error: message });
+    }
   });
 
   api.get('/reconcile', (_req, res) => res.json(getReconcileDashboard(db)));
