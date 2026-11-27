@@ -6,6 +6,7 @@ import { getDataPage } from './services/data-browser';
 import { resolveInvoiceConflict } from './services/import-invoices';
 import {
   confirmManualReconciliation,
+  getMatchedReconciliationDetails,
   getMatchedReconciliationsPage,
   getReconcileDashboard,
   getUnmatchedTransactionsPage,
@@ -139,6 +140,15 @@ export function createRouter(db: Database.Database): Router {
       query.sort,
       query.order,
     ));
+  });
+  api.get('/reconcile/matched/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      return res.status(400).json({ error: 'Match ID must be a positive integer.' });
+    }
+    const details = getMatchedReconciliationDetails(db, id);
+    if (!details) return res.status(404).json({ error: 'Matched reconciliation not found.' });
+    res.json(details);
   });
   api.post('/reconcile', (_req, res) => res.json(runReconciliation(db)));
   api.post('/reconcile/confirm', (req, res, next) => {

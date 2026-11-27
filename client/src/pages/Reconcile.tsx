@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
   MatchedReconciliation,
+  MatchedReconciliationDetails,
   PaginatedRows,
   ReconcileDashboard,
   SourceRef,
@@ -16,11 +17,16 @@ type PageLoad<T> =
   | { state: 'loading' }
   | { state: 'error'; message: string }
   | { state: 'ready'; data: PaginatedRows<T> };
+type MatchDetailsLoad =
+  | { state: 'loading' }
+  | { state: 'error'; message: string }
+  | { state: 'ready'; data: MatchedReconciliationDetails };
 
 type Tab = 'transactions' | 'invoices' | 'matched';
 type MatchAnchor =
   | { kind: 'transaction'; transaction: UnmatchedTransaction }
   | { kind: 'invoice'; invoice: UnpaidInvoice };
+type MatchCandidate = UnpaidInvoice | UnmatchedTransaction;
 type DateOrder = 'asc' | 'desc';
 
 interface DatePagination<T, K extends string> {
@@ -369,6 +375,7 @@ function PaginationControls({
 }
 
 function MatchedTab({ refreshKey }: { refreshKey: number }) {
+  const [activeMatchId, setActiveMatchId] = useState<number | null>(null);
   const pagination = useServerPage<MatchedReconciliation, 'bookingDate' | 'invoiceDate' | 'matchedDate'>(
     '/api/reconcile/matched',
     'matchedDate',
@@ -418,7 +425,19 @@ function MatchedTab({ refreshKey }: { refreshKey: number }) {
         ),
       ]}>
         {rows.map((match) => (
-          <tr key={match.id} className="align-top">
+          <tr
+            key={match.id}
+            tabIndex={0}
+            aria-label={`View details for ${match.invoiceNo} and ${match.txId}`}
+            onClick={() => setActiveMatchId(match.id)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                setActiveMatchId(match.id);
+              }
+            }}
+            className="align-top cursor-pointer hover:bg-aurora-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-aurora"
+          >
             <td className="px-4 py-2 font-mono text-xs">{match.txId}</td>
             <td className="num whitespace-nowrap px-4 py-2">{match.bookingDate}</td>
             <td className="num whitespace-nowrap px-4 py-2 text-right">{money(match.transactionAmountCents, match.transactionCurrency)}</td>
@@ -439,7 +458,136 @@ function MatchedTab({ refreshKey }: { refreshKey: number }) {
         total={pagination.total}
         onPageChange={pagination.setPage}
       />
+      {activeMatchId !== null && (
+        <MatchedDetailsDialog matchId={activeMatchId} onClose={() => setActiveMatchId(null)} />
+      )}
     </>
+  );
+}
+
+function MatchedDetailsDialog({ matchId, onClose }: { matchId: number; onClose: () => void }) {
+  const [load, setLoad] = useState<MatchDetailsLoad>({ state: 'loading' });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    const fetchDetails = async () => {
+      setLoad({ state: 'loading' });
+      try {
+        const res = await fetch(`/api/reconcile/matched/${matchId}`, { signal: controller.signal });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error ?? `Request failed (${res.status})`);
+        if (active) setLoad({ state: 'ready', data: json as MatchedReconciliationDetails });
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        if (active) setLoad({ state: 'error', message: error instanceof Error ? error.message : String(error) });
+      }
+    };
+    void fetchDetails();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [matchId]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="matched-details-title"
+        className="flex h-[min(44rem,calc(100dvh-2rem))] w-full max-w-6xl min-h-0 flex-col gap-4 overflow-hidden rounded border border-line bg-white p-5 shadow-xl"
+      >
+        <header className="shrink-0">
+          <h2 id="matched-details-title" className="text-lg font-semibold">Matched record details</h2>
+          <p className="mt-1 text-sm text-muted">Related invoices and bank transactions</p>
+        </header>
+
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+          {load.state === 'loading' && (
+            <p className="py-6 text-sm text-muted" aria-live="polite">Loading matched records...</p>
+          )}
+          {load.state === 'error' && (
+            <p role="alert" className="rounded bg-reject-tint px-4 py-3 text-sm text-reject">
+              Could not load matched records: {load.message}
+            </p>
+          )}
+          {load.state === 'ready' && (
+            <>
+              <section className="rounded border border-line bg-white px-4 py-3">
+                <h3 className="font-semibold">Reason</h3>
+                <p className="mt-1 text-sm text-muted">{load.data.reason}</p>
+              </section>
+              <section>
+                <h3 className="mb-2 font-semibold">Invoices ({load.data.invoices.length})</h3>
+                <div className="overflow-x-auto rounded border border-line">
+                  <table className="min-w-max w-full text-left text-sm">
+                    <thead className="border-b border-line text-muted">
+                      <tr>
+                        {['Invoice no.', 'Partner no.', 'Invoice date', 'Due date', 'Gross / Currency', 'Type · Status · Description', 'Source'].map((heading) => (
+                          <th key={heading} className="whitespace-nowrap px-3 py-2 font-medium">{heading}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {load.data.invoices.map((invoice) => (
+                        <tr key={invoice.invoiceNo} className="align-top">
+                          <td className="px-3 py-2 font-mono text-xs">{invoice.invoiceNo}</td>
+                          <td className="px-3 py-2 font-mono text-xs">{invoice.partnerNo}</td>
+                          <td className="whitespace-nowrap px-3 py-2">{invoice.invoiceDate}</td>
+                          <td className="whitespace-nowrap px-3 py-2">{invoice.dueDate ?? '—'}</td>
+                          <td className="num whitespace-nowrap px-3 py-2 text-right">{money(invoice.amountCents, invoice.currency)}</td>
+                          <td className="max-w-xs whitespace-normal break-words px-3 py-2">
+                            {invoice.docType === 'credit_note' ? 'Credit note' : 'Invoice'} · {invoice.status} · {invoice.description ?? '—'}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-xs">{src(invoice.source)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section>
+                <h3 className="mb-2 font-semibold">Bank transactions ({load.data.transactions.length})</h3>
+                <div className="overflow-x-auto rounded border border-line">
+                  <table className="min-w-max w-full text-left text-sm">
+                    <thead className="border-b border-line text-muted">
+                      <tr>
+                        {['Transaction ID', 'Booking date', 'Value date', 'Amount / Currency', 'Counterparty', 'Reference', 'Source'].map((heading) => (
+                          <th key={heading} className="whitespace-nowrap px-3 py-2 font-medium">{heading}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {load.data.transactions.map((transaction) => (
+                        <tr key={transaction.txId} className="align-top">
+                          <td className="px-3 py-2 font-mono text-xs">{transaction.txId}</td>
+                          <td className="whitespace-nowrap px-3 py-2">{transaction.bookingDate}</td>
+                          <td className="whitespace-nowrap px-3 py-2">{transaction.valueDate ?? '—'}</td>
+                          <td className="num whitespace-nowrap px-3 py-2 text-right">{money(transaction.amountCents, transaction.currency)}</td>
+                          <td className="max-w-xs whitespace-normal break-words px-3 py-2">
+                            {transaction.counterparty ?? '—'} · {transaction.counterpartyType ?? '—'} · {transaction.city ?? '—'} | VAT ID: {transaction.vatId ?? '—'}
+                          </td>
+                          <td className="max-w-xs whitespace-normal break-words px-3 py-2">{transaction.reference ?? '—'}</td>
+                          <td className="px-3 py-2 font-mono text-xs">{src(transaction.source)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </>
+          )}
+        </div>
+
+        <footer className="flex shrink-0 justify-end border-t border-line pt-3">
+          <button type="button" onClick={onClose} className="rounded border border-line px-3 py-1.5 text-sm hover:border-ink">
+            Close
+          </button>
+        </footer>
+      </div>
+    </div>
   );
 }
 
@@ -509,7 +657,7 @@ function ManualMatchDialog({
   onClose: () => void;
   onConfirmed: (data: ReconcileDashboard) => void;
 }) {
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectedCandidates, setSelectedCandidates] = useState<Map<string, MatchCandidate>>(() => new Map());
   const [candidateSearch, setCandidateSearch] = useState('');
   const [explanation, setExplanation] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -517,7 +665,8 @@ function ManualMatchDialog({
   const isTransactionAnchor = anchor.kind === 'transaction';
   const candidateParams = new URLSearchParams();
   if (isTransactionAnchor) candidateParams.set('eligibleOnly', 'true');
-  if (candidateSearch.trim()) candidateParams.set('search', candidateSearch.trim());
+  const searchTerms = candidateSearch.split(',').map((term) => term.trim()).filter(Boolean);
+  if (searchTerms.length > 0) candidateParams.set('search', searchTerms.join(','));
   const pagination = useServerPage<
     UnpaidInvoice | UnmatchedTransaction,
     'invoiceDate' | 'dueDate' | 'bookingDate'
@@ -528,13 +677,16 @@ function ManualMatchDialog({
     candidateParams.toString(),
   );
   const candidates = pagination.load.state === 'ready' ? pagination.load.data.rows : [];
-  const selectedCount = selectedIds.size;
+  const selectedCount = selectedCandidates.size;
 
-  const toggleSelection = (id: string) => {
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+  const addCandidate = (candidate: MatchCandidate) => {
+    const id = 'invoiceNo' in candidate ? candidate.invoiceNo : candidate.txId;
+    setSelectedCandidates((current) => new Map(current).set(id, candidate));
+  };
+  const removeCandidate = (id: string) => {
+    setSelectedCandidates((current) => {
+      const next = new Map(current);
+      next.delete(id);
       return next;
     });
   };
@@ -542,8 +694,9 @@ function ManualMatchDialog({
   const confirm = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (selectedCount === 0) return;
-    const txIds = isTransactionAnchor ? [anchor.transaction.txId] : [...selectedIds];
-    const invoiceNos = isTransactionAnchor ? [...selectedIds] : [anchor.invoice.invoiceNo];
+    const selectedIds = [...selectedCandidates.keys()];
+    const txIds = isTransactionAnchor ? [anchor.transaction.txId] : selectedIds;
+    const invoiceNos = isTransactionAnchor ? selectedIds : [anchor.invoice.invoiceNo];
     setConfirming(true);
     setError(null);
     try {

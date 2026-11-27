@@ -4,6 +4,9 @@ import type {
   ReconcileDashboard,
   ReconcileStatus,
   MatchedReconciliation,
+  MatchedInvoiceDetails,
+  MatchedReconciliationDetails,
+  MatchedTransactionDetails,
   UnmatchedTransaction,
   UnpaidInvoice,
 } from '../types';
@@ -235,6 +238,67 @@ export function getMatchedReconciliationsPage(
   ).all(PAGE_SIZE, page.offset) as MatchedReconciliation[];
 
   return { rows, ...page, total };
+}
+
+export function getMatchedReconciliationDetails(
+  db: Database.Database,
+  reconciliationId: number,
+): MatchedReconciliationDetails | null {
+  const selectedMatch = db.prepare(
+    `SELECT tx_id AS txId, invoice_no AS invoiceNo, explanation
+     FROM reconciliations
+     WHERE id=? AND status='matched'`,
+  ).get(reconciliationId) as { txId: string; invoiceNo: string; explanation: string } | undefined;
+  if (!selectedMatch) return null;
+
+  const matches = db.prepare(
+    `SELECT tx_id AS txId, invoice_no AS invoiceNo
+     FROM reconciliations
+     WHERE status='matched' AND (tx_id=? OR invoice_no=?)`,
+  ).all(selectedMatch.txId, selectedMatch.invoiceNo) as Array<{ txId: string; invoiceNo: string }>;
+  const txIds = [...new Set(matches.map((match) => match.txId))];
+  const invoiceNos = [...new Set(matches.map((match) => match.invoiceNo))];
+  const txPlaceholders = txIds.map(() => '?').join(', ');
+  const invoicePlaceholders = invoiceNos.map(() => '?').join(', ');
+
+  const invoices = db.prepare(
+    `SELECT invoice_no AS invoiceNo, partner_no AS partnerNo, invoice_date AS invoiceDate,
+            due_date AS dueDate, gross_cents AS amountCents, currency, doc_type AS docType,
+            status, description, source_file AS sourceFile, source_row AS sourceRow
+     FROM invoices
+     WHERE invoice_no IN (${invoicePlaceholders})
+     ORDER BY invoice_no`,
+  ).all(...invoiceNos) as Array<Omit<MatchedInvoiceDetails, 'source'> & { sourceFile: string; sourceRow: number }>;
+
+  const transactions = db.prepare(
+    `SELECT tx.tx_id AS txId, tx.booking_date AS bookingDate, tx.value_date AS valueDate,
+            tx.amount_cents AS amountCents, tx.currency, tx.counterparty_name AS counterparty,
+            partner.counterpartyType, partner.vatId, partner.city, tx.reference,
+            tx.source_file AS sourceFile, tx.source_row AS sourceRow
+     FROM bank_transactions tx
+     LEFT JOIN (
+       SELECT iban, MIN(partner_type) AS counterpartyType,
+              MIN(vat_id) AS vatId, MIN(city) AS city
+       FROM partners
+       WHERE iban IS NOT NULL
+       GROUP BY iban
+       HAVING COUNT(*) = 1
+     ) partner ON partner.iban = tx.counterparty_iban
+     WHERE tx.tx_id IN (${txPlaceholders})
+     ORDER BY tx.booking_date, tx.tx_id`,
+  ).all(...txIds) as Array<Omit<MatchedTransactionDetails, 'source'> & { sourceFile: string; sourceRow: number }>;
+
+  return {
+    reason: selectedMatch.explanation,
+    invoices: invoices.map(({ sourceFile, sourceRow, ...invoice }) => ({
+      ...invoice,
+      source: source(sourceFile, sourceRow),
+    })),
+    transactions: transactions.map(({ sourceFile, sourceRow, ...transaction }) => ({
+      ...transaction,
+      source: source(sourceFile, sourceRow),
+    })),
+  };
 }
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

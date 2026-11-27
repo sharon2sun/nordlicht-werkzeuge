@@ -109,6 +109,39 @@ export interface MatchedReconciliation {
   createdAt: string;
 }
 
+export interface MatchedInvoiceDetails {
+  invoiceNo: string;
+  partnerNo: string;
+  invoiceDate: string;
+  dueDate: string | null;
+  amountCents: number;
+  currency: string;
+  docType: 'invoice' | 'credit_note';
+  status: 'open' | 'corrected';
+  description: string | null;
+  source: SourceRef;
+}
+
+export interface MatchedTransactionDetails {
+  txId: string;
+  bookingDate: string;
+  valueDate: string | null;
+  amountCents: number;
+  currency: string;
+  counterparty: string | null;
+  counterpartyType: 'customer' | 'supplier' | null;
+  vatId: string | null;
+  city: string | null;
+  reference: string | null;
+  source: SourceRef;
+}
+
+export interface MatchedReconciliationDetails {
+  reason: string;
+  invoices: MatchedInvoiceDetails[];
+  transactions: MatchedTransactionDetails[];
+}
+
 export interface UnmatchedTransaction {
   txId: string;
   bookingDate: string;

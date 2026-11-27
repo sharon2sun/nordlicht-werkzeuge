@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runMigrations } from '../server/scripts/migrate';
 import {
   confirmManualReconciliation,
+  getMatchedReconciliationDetails,
   getMatchedReconciliationsPage,
   getReconcileDashboard,
   getUnmatchedTransactionsPage,
@@ -256,6 +257,14 @@ describe('reconciliation', () => {
       invoices: 2,
       matched: 1,
     });
+
+    const matchId = (db.prepare(
+      `SELECT id FROM reconciliations WHERE tx_id='TX-5' AND invoice_no='INV-5'`,
+    ).get() as { id: number }).id;
+    const details = getMatchedReconciliationDetails(db, matchId);
+    expect(details?.reason).toBe('Payment covers both invoice balances.');
+    expect(details?.invoices.map((invoice) => invoice.invoiceNo)).toEqual(['INV-5', 'INV-6']);
+    expect(details?.transactions.map((transaction) => transaction.txId)).toEqual(['TX-5']);
   });
 
   it('manually matches one invoice to multiple transactions', () => {
@@ -292,6 +301,13 @@ describe('reconciliation', () => {
     expect(db.prepare('SELECT reconcile_status FROM invoices WHERE invoice_no=?').get('INV-8')).toEqual({
       reconcile_status: 'success',
     });
+
+    const matchId = (db.prepare(
+      `SELECT id FROM reconciliations WHERE tx_id='TX-8A' AND invoice_no='INV-8'`,
+    ).get() as { id: number }).id;
+    const details = getMatchedReconciliationDetails(db, matchId);
+    expect(details?.invoices.map((invoice) => invoice.invoiceNo)).toEqual(['INV-8']);
+    expect(details?.transactions.map((transaction) => transaction.txId)).toEqual(['TX-8A', 'TX-8B']);
     expect(overview.summary).toMatchObject({
       invoices: 1,
       matched: 2,
