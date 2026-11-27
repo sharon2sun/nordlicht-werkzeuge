@@ -21,6 +21,7 @@
 - When the statuses are the same, compare the invoice date: the record with the newer date wins.
 - If every field is identical, treat it as a no-op: make no update and return no error or duplicate warning.
 - If the status and invoice date are identical but one or more other fields differ, mark the conflict for manual review; do not silently overwrite or merge the records.
+- Manual review must present the stored row and incoming file row side by side. The operator must choose one option explicitly—keep the stored row or confirm the incoming row. Keeping the stored row clears the conflict without changing invoice data; confirming the incoming row overwrites the stored invoice and resets reconciliation state.
 
 **Alternatives Considered:** Uploading only in chronological order makes import cumbersome and does not solve status conflicts. Last-write-wins can regress `corrected` records or overwrite conflicting changes. Automatically choosing a winner when status and date are equal would hide potentially significant field differences.
 

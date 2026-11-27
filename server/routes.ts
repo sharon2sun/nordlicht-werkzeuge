@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import type Database from 'better-sqlite3';
 import { importFile } from './services/import';
+import { resolveInvoiceConflict } from './services/import-invoices';
 import {
   confirmManualReconciliation,
   getMatchedReconciliationsPage,
@@ -126,6 +127,18 @@ export function createRouter(db: Database.Database): Router {
         return res.status(error.statusCode).json({ error: error.message });
       }
       return next(error);
+    }
+  });
+  api.post('/invoices/:invoiceNo/conflict/resolve', (req, res) => {
+    const choice = req.body?.choice;
+    if (choice !== 'stored' && choice !== 'incoming') {
+      return res.status(400).json({ error: 'Choice must be "stored" or "incoming".' });
+    }
+    try {
+      res.json(resolveInvoiceConflict(db, req.params.invoiceNo, choice, req.body?.incoming));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not resolve invoice conflict.';
+      res.status(404).json({ error: message });
     }
   });
 

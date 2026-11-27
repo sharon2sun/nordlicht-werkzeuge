@@ -42,6 +42,29 @@ export interface RowError {
   field: string;
   message: string;
   rawValue: string | null;
+  invoiceConflict?: {
+    invoiceNo: string;
+    stored: InvoiceConflictRecord;
+    incoming: InvoiceConflictRecord;
+  };
+}
+
+export interface InvoiceConflictRecord {
+  invoiceNo: string;
+  partnerNo: string;
+  docType: 'invoice' | 'credit_note';
+  invoiceDate: string;
+  dueDate: string | null;
+  currency: string;
+  netCents: number;
+  vatRate: number | null;
+  vatCents: number;
+  grossCents: number;
+  description: string | null;
+  status: 'open' | 'corrected';
+  runId?: number;
+  sourceFile?: string;
+  sourceRow?: number;
 }
 
 export interface ImportResult {

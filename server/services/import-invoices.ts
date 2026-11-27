@@ -130,9 +130,91 @@ export function importInvoices(db: Database.Database, file: UploadedFile, runId:
 
     const message = `Conflicting ${incomingStatus} invoices have the same invoice date. The stored version was kept for manual review.`;
     flagForReview.run(message, record.invoiceNo);
-    add('needs_review', row.line, 'invoice_no', message, record.invoiceNo);
+    const conflict = {
+      invoiceNo: record.invoiceNo,
+      stored: {
+        invoiceNo: String(existing.invoice_no),
+        partnerNo: String(existing.partner_no),
+        docType: existing.doc_type as 'invoice' | 'credit_note',
+        invoiceDate: String(existing.invoice_date),
+        dueDate: existing.due_date === null ? null : String(existing.due_date),
+        currency: String(existing.currency),
+        netCents: Number(existing.net_cents),
+        vatRate: existing.vat_rate === null ? null : Number(existing.vat_rate),
+        vatCents: Number(existing.vat_cents),
+        grossCents: Number(existing.gross_cents),
+        description: existing.description === null ? null : String(existing.description),
+        status: existing.status as 'open' | 'corrected',
+      },
+      incoming: { ...record, runId, sourceFile: file.fileName, sourceRow: row.line },
+    };
+    errors.push({
+      severity: 'needs_review',
+      file: file.fileName,
+      row: row.line,
+      field: 'invoice_no',
+      message,
+      rawValue: record.invoiceNo,
+      invoiceConflict: conflict,
+    });
   }
 
   errors.sort((a, b) => a.row - b.row);
   return { total: table.rows.length + table.problems.length, inserted, updated, skipped, errors };
+}
+
+export function resolveInvoiceConflict(
+  db: Database.Database,
+  invoiceNo: string,
+  choice: 'stored' | 'incoming',
+  incoming?: InvoiceRecord & { runId?: number; sourceFile?: string; sourceRow?: number },
+): { invoiceNo: string; choice: 'stored' | 'incoming' } {
+  const existing = db.prepare(
+    `SELECT needs_review, import_run_id, source_file, source_row FROM invoices WHERE invoice_no=?`,
+  ).get(invoiceNo) as {
+    needs_review: number;
+    import_run_id: number;
+    source_file: string;
+    source_row: number;
+  } | undefined;
+  if (!existing || existing.needs_review !== 1) {
+    throw new Error('Invoice conflict was not found or has already been resolved.');
+  }
+
+  if (choice === 'stored') {
+    db.prepare(
+      `UPDATE invoices SET needs_review=0, review_reason=NULL
+       WHERE invoice_no=?`,
+    ).run(invoiceNo);
+  } else {
+    if (!incoming || incoming.invoiceNo !== invoiceNo) {
+      throw new Error('The incoming invoice version is required for this resolution.');
+    }
+    const candidate = {
+      ...incoming,
+      runId: incoming.runId ?? existing.import_run_id,
+      sourceFile: incoming.sourceFile ?? existing.source_file,
+      sourceRow: incoming.sourceRow ?? existing.source_row,
+    };
+    const linkedTransactions = db.prepare('SELECT tx_id FROM reconciliations WHERE invoice_no=?');
+    const releaseTransaction = db.prepare(
+      `UPDATE bank_transactions SET reconcile_status='pending', reconcile_reason=NULL WHERE tx_id=?`,
+    );
+    const linked = linkedTransactions.all(invoiceNo) as Array<{ tx_id: string }>;
+    db.prepare('DELETE FROM reconciliations WHERE invoice_no=?').run(invoiceNo);
+    for (const { tx_id } of linked) {
+      releaseTransaction.run(tx_id);
+    }
+    db.prepare(
+      `UPDATE invoices SET partner_no=@partnerNo, doc_type=@docType, invoice_date=@invoiceDate,
+              due_date=@dueDate, currency=@currency, net_cents=@netCents, vat_rate=@vatRate,
+              vat_cents=@vatCents, gross_cents=@grossCents, description=@description, status=@status,
+              revision=revision+1, needs_review=0, review_reason=NULL,
+              reconcile_status='pending', reconcile_reason=NULL,
+              import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
+       WHERE invoice_no=@invoiceNo`,
+    ).run(candidate);
+  }
+
+  return { invoiceNo, choice };
 }

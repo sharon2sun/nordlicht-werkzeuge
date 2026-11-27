@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseInvoiceRow } from '../server/parsers/invoices';
 import { runMigrations } from '../server/scripts/migrate';
 import { importFile } from '../server/services/import';
+import { resolveInvoiceConflict } from '../server/services/import-invoices';
 
 const header = 'Rechnungsnr;Partnernr;Datum;Faellig;Waehrung;Netto;USt-Satz;USt;Brutto;Art;Beschreibung;Status';
 
@@ -303,6 +304,56 @@ describe('invoice import', () => {
     expect(db.prepare('SELECT gross_cents, needs_review FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
       gross_cents: 984093,
       needs_review: 1,
+    });
+  });
+
+  it('resolves invoice conflicts by keeping stored or confirming incoming data', () => {
+    openTestDb();
+    importCsv('initial.csv', `${header}\n${invoiceRow('RE-1', '20.04.2026', 'open')}\n`);
+
+    const conflict = importCsv(
+      'conflict.csv',
+      `${header}\n${invoiceRow('RE-1', '20.04.2026', 'open', '10.100,00', '8.600,00')}\n`,
+    );
+    expect(conflict.flagged).toBe(1);
+    expect(conflict.errors[0].invoiceConflict?.stored.grossCents).toBe(984093);
+    expect(conflict.errors[0].invoiceConflict?.incoming.grossCents).toBe(1010000);
+
+    expect(db.prepare('SELECT needs_review FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      needs_review: 1,
+    });
+    expect(conflict.errors[0].invoiceConflict?.incoming).toMatchObject({
+      invoiceNo: 'RE-1',
+      grossCents: 1010000,
+      sourceFile: 'conflict.csv',
+      sourceRow: 2,
+    });
+
+    expect(resolveInvoiceConflict(db, 'RE-1', 'stored')).toEqual({
+      invoiceNo: 'RE-1',
+      choice: 'stored',
+    });
+    expect(db.prepare('SELECT gross_cents, needs_review FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      gross_cents: 984093,
+      needs_review: 0,
+    });
+
+    const secondConflict = importCsv(
+      'second-conflict.csv',
+      `${header}\n${invoiceRow('RE-1', '20.04.2026', 'open', '11.100,00', '9.600,00')}\n`,
+    );
+    expect(secondConflict.flagged).toBe(1);
+
+    const incoming = secondConflict.errors[0].invoiceConflict?.incoming;
+    expect(incoming).toBeDefined();
+    expect(resolveInvoiceConflict(db, 'RE-1', 'incoming', incoming)).toEqual({
+      invoiceNo: 'RE-1',
+      choice: 'incoming',
+    });
+    expect(db.prepare('SELECT gross_cents, revision, needs_review FROM invoices WHERE invoice_no=?').get('RE-1')).toEqual({
+      gross_cents: 1110000,
+      revision: 2,
+      needs_review: 0,
     });
   });
 

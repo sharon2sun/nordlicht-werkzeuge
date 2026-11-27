@@ -45,6 +45,8 @@ Invoice conflicts use these rules:
 - Completely identical records are a no-op.
 - Equal status and invoice date with differing fields are flagged for manual review.
 
+Manual review is represented by `needs_review=1` and `review_reason`. The import response holds the stored and incoming invoice rows in memory for the UI conflict payload. The UI displays a review action and dialog with two radio options. Confirming “keep stored” clears the review state; confirming “use incoming” sends the selected normalized incoming row back to the server, increments `revision`, clears the review state, resets reconciliation state, and removes stale reconciliation links.
+
 ### 3.3 Parser Layer as the Sole Locale Boundary
 
 German-format parsing is handled in `parsers/csv-de.ts`; bank JSON amounts use English-format parsing in `parsers/bank-transactions.ts`. Dates are stored as ISO text and monetary amounts as integer cents (FX rates use `REAL`). Import and reconciliation logic operates on these normalized values; the UI formats values for display.

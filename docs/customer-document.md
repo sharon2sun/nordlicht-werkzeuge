@@ -37,6 +37,10 @@ A: The engine computes a SHA-256 hash for each file. An identical file that was 
 
 A: Upload one file at a time. For partners, accounts, FX rates, and bank transactions, later files replace existing rows for matching natural keys, allowing users to add or correct fields with a newer file. For invoices, a stored *corrected* record cannot be overwritten by an *open* record; records with the same status are compared by invoice date, and equal status/date conflicts with differing fields require review.
 
+**Q: How are conflicting invoice records resolved?**
+
+A: When two invoice records have the same status and invoice date but differ in one or more fields, the import is not silently overwritten. The import result shows a **Review** action that opens a dialog comparing the stored row with the incoming file row. The incoming candidate exists in the browser-side import result until the operator chooses. The operator chooses exactly one option—keep stored data or use incoming data—and confirms. Keeping stored data clears the review state; confirming incoming data sends the selected normalized row to the server and replaces the stored invoice version.
+
 **Q: Is the original source recorded for imported data?**
 
 A: Yes. Every imported data row stores its source filename and row number. The unmatched-transaction and unpaid-invoice lists show this provenance; the matched list shows the match details and explanation.
