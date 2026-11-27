@@ -73,9 +73,19 @@
 
 ### Planned for v2
 
-- Allow selecting multiple files for the same entity in one upload workflow. Process files for a given entity serially, in the submitted order, so version conflicts and import results are deterministic.
-- Allow imports for different entities to run in parallel while preserving database transaction guarantees.
-- Support large reconciliations as asynchronous background jobs. The Run Reconciliation action will create a job instead of holding the request open.
-- Add a reconciliation jobs table to persist job status and lifecycle/result details. The Reconcile page will need a Refresh mechanism (or equivalent status polling) to show progress and completion.
+#### Requirement 1: One-action import, asynchronous, with live progress
 
-These are roadmap items only; the current implementation remains single-file-per-request and synchronous.
+Goal: the operator uploads everything once and watches it run. The design must hold at around a million rows per file.
+
+- **Single upload action for all files.** One button accepts all files at once. The entity of each file is detected from its content (CSV header or JSON keys), never from the file name. Unrecognised or ambiguous files are rejected.. All files run serially.
+- **Background import job.** The upload returns a job id immediately; the work runs in a worker thread. Rows are committed in batches (for example 1,000). Batch commits replace today's all-or-nothing transaction per file, so a failed file may be partially loaded and must be resumable or safely re-runnable.
+- **Live progress UI.** Each file has its state (queued, processing, done, failed, cancelled), a progress bar showing rows processed of rows total, and an overall "N of M files complete" counter. As each file finishes, its result card appears.
+- **Job lifecycle and safety.** If the server stops unexpectedly, an interrupted job stays `processing` until the next server startup, when recovery automatically marks it `failed` with an interruption reason and end time. If the user cancels a job, it is marked `cancelled`. Re-running a job is safe because imports are idempotent. Open decision: With very large error counts, the UI shows the first N problems and offers the full rejected-rows report as a downloadable CSV.
+
+#### Requirement 2: Asynchronous reconciliation with two progress bars
+
+Goal: reconciliation of large data sets never holds a request open, and user always sees how far it has come.
+
+- **Job exclusivity and batching.** Run Reconciliation creates a job and returns at once. A `reconciliation_jobs` table persists status, start and end time, counters and a result summary. Only one background job may be `processing` across the system: import and reconciliation jobs are mutually exclusive, and another job cannot start until the current one finishes, fails, or is cancelled. Reconciliation processes bank transactions in batches of 1,000.
+- **Job interruption and cancellation.** If the server stops unexpectedly, the interrupted job stays `processing` until the next server startup, when recovery marks it `failed`. If the user cancels a job, it is marked `cancelled`.
+- **Two progress bars.** One shows invoices processed of invoices total, the other bank transactions processed of transactions total.

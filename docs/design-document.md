@@ -1,4 +1,4 @@
-# Design Document — v1.1
+# Design Document — v1
 
 ## 1. Problem Statement
 
