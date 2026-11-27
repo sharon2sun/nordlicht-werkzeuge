@@ -102,7 +102,7 @@ CREATE TABLE bank_transactions (
   value_date        TEXT,
   amount_cents      INTEGER NOT NULL,      -- in the transaction currency, signed
   currency          TEXT NOT NULL,         -- EUR | USD
-  amount_eur_cents  INTEGER,               -- filled by services/fx.ts (NULL if no rate)
+  amount_eur_cents  INTEGER,               -- filled during reconciliation (NULL until converted)
   fx_rate           REAL,                  -- USD per 1 EUR used for the conversion, kept for audit
   counterparty_name TEXT,
   counterparty_iban TEXT,                  -- NULL when empty in source
