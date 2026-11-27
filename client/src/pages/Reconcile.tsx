@@ -744,9 +744,12 @@ function ManualMatchDialog({
               setCandidateSearch(event.target.value);
               pagination.setPage(1);
             }}
-            placeholder={`Enter part of the ${isTransactionAnchor ? 'invoice number' : 'transaction ID'}`}
+            placeholder={isTransactionAnchor ? 'e.g. INV-001, INV-002' : 'e.g. TX-001, TX-002'}
             className="mt-1 block w-full rounded border border-line px-3 py-2 font-normal"
           />
+          <span className="mt-1 block text-xs font-normal text-muted">
+            Partial matches ignore case. Separate multiple IDs with commas.
+          </span>
         </label>
         <div className="min-h-0 flex-1 overflow-y-auto rounded border border-line">
           {pagination.load.state === 'loading' ? (
@@ -758,7 +761,7 @@ function ManualMatchDialog({
             </div>
           ) : pagination.total === 0 ? (
             <p className="px-4 py-5 text-sm text-muted">
-              {candidateSearch.trim()
+              {searchTerms.length > 0
                 ? `No ${isTransactionAnchor ? 'invoice' : 'transaction'} candidates match your search.`
                 : `No ${isTransactionAnchor ? 'unpaid invoices' : 'unmatched transactions'} are available.`}
             </p>
@@ -767,12 +770,12 @@ function ManualMatchDialog({
               {isTransactionAnchor
                 ? (candidates as UnpaidInvoice[]).map((invoice) => (
                     <li key={invoice.invoiceNo}>
-                      <label className="flex cursor-pointer items-start gap-3 px-4 py-3 text-sm hover:bg-surface">
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.has(invoice.invoiceNo)}
-                          onChange={() => toggleSelection(invoice.invoiceNo)}
-                        />
+                      <button
+                        type="button"
+                        disabled={selectedCandidates.has(invoice.invoiceNo)}
+                        onClick={() => addCandidate(invoice)}
+                        className="flex w-full items-start gap-3 px-4 py-3 text-left text-sm hover:bg-surface disabled:cursor-default disabled:bg-aurora-tint"
+                      >
                         <span className="min-w-0 flex-1">
                           <span className="font-mono">{invoice.invoiceNo}</span>
                           <span className="ml-3 text-muted">{invoice.partnerNo}</span>
@@ -787,17 +790,20 @@ function ManualMatchDialog({
                             Description: {invoice.description ?? '—'}
                           </span>
                         </span>
-                      </label>
+                        <span className="shrink-0 text-xs font-medium text-aurora-dark">
+                          {selectedCandidates.has(invoice.invoiceNo) ? 'Selected' : 'Add'}
+                        </span>
+                      </button>
                     </li>
                   ))
                 : (candidates as UnmatchedTransaction[]).map((transaction) => (
                     <li key={transaction.txId}>
-                      <label className="flex cursor-pointer items-start gap-3 px-4 py-3 text-sm hover:bg-surface">
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.has(transaction.txId)}
-                          onChange={() => toggleSelection(transaction.txId)}
-                        />
+                      <button
+                        type="button"
+                        disabled={selectedCandidates.has(transaction.txId)}
+                        onClick={() => addCandidate(transaction)}
+                        className="flex w-full items-start gap-3 px-4 py-3 text-left text-sm hover:bg-surface disabled:cursor-default disabled:bg-aurora-tint"
+                      >
                         <span className="min-w-0 flex-1">
                           <span className="font-mono">{transaction.txId}</span>
                           <span className="ml-3 num">{money(transaction.amountCents, transaction.currency)}</span>
@@ -808,7 +814,10 @@ function ManualMatchDialog({
                             Counterparty type: {transaction.counterpartyType ?? '—'} · VAT ID: {transaction.vatId ?? '—'} · City: {transaction.city ?? '—'}
                           </span>
                         </span>
-                      </label>
+                        <span className="shrink-0 text-xs font-medium text-aurora-dark">
+                          {selectedCandidates.has(transaction.txId) ? 'Selected' : 'Add'}
+                        </span>
+                      </button>
                     </li>
                   ))}
             </ul>
@@ -822,6 +831,33 @@ function ManualMatchDialog({
             total={pagination.total}
             onPageChange={pagination.setPage}
           />
+        )}
+        {selectedCount > 0 && (
+          <section className="shrink-0 rounded border border-line bg-white p-3" aria-label="Selected draft">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold">Selected draft</h3>
+              <span className="text-xs text-muted">{selectedCount} selected</span>
+            </div>
+            <ul className="mt-2 flex max-h-20 flex-wrap gap-2 overflow-y-auto">
+              {[...selectedCandidates].map(([id, candidate]) => (
+                <li key={id} className="flex max-w-full items-center gap-1 rounded bg-aurora-tint px-2 py-1 text-xs text-aurora-dark">
+                  <span className="max-w-64 truncate" title={id}>
+                    {'invoiceNo' in candidate
+                      ? `${candidate.invoiceNo} · ${money(candidate.amountCents, candidate.currency)}`
+                      : `${candidate.txId} · ${money(candidate.amountCents, candidate.currency)}`}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${id} from selected draft`}
+                    onClick={() => removeCandidate(id)}
+                    className="shrink-0 rounded px-1 font-semibold hover:bg-white"
+                  >
+                    x
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
         <label className="block text-sm font-medium">
           Explanation

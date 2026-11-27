@@ -109,6 +109,14 @@ describe('reconciliation', () => {
     const transactions = getUnmatchedTransactionsPage(db, 1, 'desc', 'abc');
     expect(transactions.total).toBe(1);
     expect(transactions.rows.map((transaction) => transaction.txId)).toEqual(['TX-ABC-123']);
+
+    const multipleInvoices = getUnpaidInvoicesPage(db, 1, 'invoiceDate', 'desc', false, 'abc, xyz');
+    expect(multipleInvoices.total).toBe(2);
+    expect(multipleInvoices.rows.map((invoice) => invoice.invoiceNo).sort()).toEqual(['INV-ABC-123', 'INV-XYZ-456']);
+
+    const multipleTransactions = getUnmatchedTransactionsPage(db, 1, 'desc', 'abc, xyz');
+    expect(multipleTransactions.total).toBe(2);
+    expect(multipleTransactions.rows.map((transaction) => transaction.txId).sort()).toEqual(['TX-ABC-123', 'TX-XYZ-456']);
   });
 
   it('includes invoice and IBAN-matched partner details in manual-match candidates', () => {

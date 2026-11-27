@@ -104,8 +104,12 @@ export function getUnmatchedTransactionsPage(
   order: PageOrder,
   search = '',
 ): PaginatedRows<UnmatchedTransaction> {
-  const where = `tx.reconcile_status IS NOT 'success'${search ? ' AND instr(lower(tx.tx_id), lower(?)) > 0' : ''}`;
-  const params = search ? [search] : [];
+  const searchTerms = search.split(',').map((term) => term.trim()).filter(Boolean);
+  const searchFilter = searchTerms.length > 0
+    ? ` AND (${searchTerms.map(() => 'instr(lower(tx.tx_id), lower(?)) > 0').join(' OR ')})`
+    : '';
+  const where = `tx.reconcile_status IS NOT 'success'${searchFilter}`;
+  const params = searchTerms;
   const total = rowCount(db, `SELECT COUNT(*) AS count FROM bank_transactions tx WHERE ${where}`, ...params);
   const page = pageBounds(total, requestedPage);
   const direction = order === 'asc' ? 'ASC' : 'DESC';
@@ -158,14 +162,17 @@ export function getUnpaidInvoicesPage(
   eligibleOnly = false,
   search = '',
 ): PaginatedRows<UnpaidInvoice> {
+  const searchTerms = search.split(',').map((term) => term.trim()).filter(Boolean);
   const conditions = [
     eligibleOnly
       ? `reconcile_status IS NOT 'success' AND needs_review=FALSE`
       : `reconcile_status IS NOT 'success'`,
   ];
-  if (search) conditions.push('instr(lower(invoice_no), lower(?)) > 0');
+  if (searchTerms.length > 0) {
+    conditions.push(`(${searchTerms.map(() => 'instr(lower(invoice_no), lower(?)) > 0').join(' OR ')})`);
+  }
   const where = conditions.join(' AND ');
-  const params = search ? [search] : [];
+  const params = searchTerms;
   const total = rowCount(db, `SELECT COUNT(*) AS count FROM invoices WHERE ${where}`, ...params);
   const page = pageBounds(total, requestedPage);
   const direction = order === 'asc' ? 'ASC' : 'DESC';
