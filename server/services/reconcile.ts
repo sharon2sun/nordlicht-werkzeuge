@@ -327,6 +327,17 @@ function amountMatches(transaction: CandidateWithEur, invoice: InvoiceCandidate)
   return invoice.currency === 'EUR' && transaction.eurCents !== null && transaction.eurCents === invoice.gross_cents;
 }
 
+function combinedAmountMatches(
+  transaction: CandidateWithEur,
+  invoices: InvoiceCandidate[],
+): boolean {
+  const currency = invoices[0].currency;
+  if (!invoices.every((invoice) => invoice.currency === currency)) return false;
+  const total = invoices.reduce((sum, invoice) => sum + invoice.gross_cents, 0);
+  if (currency === 'EUR') return transaction.eurCents !== null && transaction.eurCents === total;
+  return transaction.currency === currency && transaction.amount_cents === total;
+}
+
 function resolveEurAmount(db: Database.Database, transaction: TransactionCandidate): number | null {
   if (transaction.currency === 'EUR') return transaction.amount_cents;
   if (transaction.currency !== 'USD') return transaction.amount_eur_cents;
@@ -378,6 +389,7 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
     const availableInvoices = new Map(invoices.map((invoice) => [invoice.invoice_no, invoice]));
     const unassignedTransactions = new Map(txCandidates.map((transaction) => [transaction.tx_id, transaction]));
     const issues = new Map<string, string>();
+    const referenceAmountMismatches = new Set<string>();
     const insertMatch = db.prepare(
       `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
        VALUES (?, ?, ?, 'matched', ?)`,
@@ -405,17 +417,20 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
         const invoice = candidates[0];
         confirm(transaction, invoice, 'reference', `Invoice number ${invoice.invoice_no} appears in the bank reference.`);
       } else if (candidates.length > 1) {
-        const exactAmount = candidates.filter((invoice) => amountMatches(transaction, invoice));
-        if (exactAmount.length === 1) {
-          const invoice = exactAmount[0];
-          confirm(transaction, invoice, 'reference', `Invoice number ${invoice.invoice_no} appears in the bank reference and its amount matches.`);
+        if (combinedAmountMatches(transaction, candidates)) {
+          const explanation = `Invoice numbers ${candidates.map((invoice) => invoice.invoice_no).join(', ')} appear in the bank reference and their combined amount matches the transaction.`;
+          for (const invoice of candidates) {
+            confirm(transaction, invoice, 'reference', explanation);
+          }
         } else {
-          issues.set(transaction.tx_id, 'The bank reference contains multiple eligible invoice numbers, so the match is ambiguous.');
+          issues.set(transaction.tx_id, 'The reference lists multiple invoices, but their combined amount or currency does not match the transaction.');
+          referenceAmountMismatches.add(transaction.tx_id);
         }
       }
     }
 
     for (const transaction of [...unassignedTransactions.values()]) {
+      if (referenceAmountMismatches.has(transaction.tx_id)) continue;
       if (!transaction.counterparty_iban) continue;
       const candidates = [...availableInvoices.values()].filter(
         (invoice) => invoice.partner_iban === transaction.counterparty_iban,
@@ -435,6 +450,7 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
     }
 
     for (const transaction of [...unassignedTransactions.values()]) {
+      if (referenceAmountMismatches.has(transaction.tx_id)) continue;
       const candidates = [...availableInvoices.values()].filter((invoice) => {
         const date = invoice.due_date ?? invoice.invoice_date;
         return invoice.currency === 'EUR'

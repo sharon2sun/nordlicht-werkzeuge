@@ -173,6 +173,47 @@ describe('reconciliation', () => {
     expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 1 });
   });
 
+  it('matches every referenced invoice when their combined amount equals the transaction', () => {
+    openTestDb();
+    addInvoice('INV-1', 'K1', 4000);
+    addInvoice('INV-2', 'K1', 6000);
+    addTransaction('TX-1', 10000, { reference: 'Payment INV-1 and INV-2' });
+
+    const overview = runReconciliation(db);
+
+    expect(overview.summary.matched).toBe(1);
+    expect(db.prepare('SELECT invoice_no, method FROM reconciliations ORDER BY invoice_no').all()).toEqual([
+      { invoice_no: 'INV-1', method: 'reference' },
+      { invoice_no: 'INV-2', method: 'reference' },
+    ]);
+    expect(db.prepare('SELECT reconcile_status FROM invoices ORDER BY invoice_no').all()).toEqual([
+      { reconcile_status: 'success' },
+      { reconcile_status: 'success' },
+    ]);
+    expect(db.prepare('SELECT reconcile_status FROM bank_transactions WHERE tx_id=?').get('TX-1')).toEqual({
+      reconcile_status: 'success',
+    });
+  });
+
+  it('flags a referenced one-to-many set when the combined amount does not match', () => {
+    openTestDb();
+    addPartner('K1', 'DE89370400440532013000');
+    addInvoice('INV-1', 'K1', 4000);
+    addInvoice('INV-2', 'K1', 6000);
+    addTransaction('TX-1', 4000, {
+      iban: 'DE89370400440532013000',
+      reference: 'Payment INV-1 and INV-2',
+    });
+
+    runReconciliation(db);
+
+    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?').get('TX-1')).toEqual({
+      reconcile_status: 'error',
+      reconcile_reason: 'The reference lists multiple invoices, but their combined amount or currency does not match the transaction.',
+    });
+  });
+
   it('matches by converted EUR amount within three days of the due date', () => {
     openTestDb();
     addPartner('K1');
