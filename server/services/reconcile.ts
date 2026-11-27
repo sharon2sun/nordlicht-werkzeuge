@@ -54,6 +54,9 @@ function rowCount(db: Database.Database, sql: string, ...params: unknown[]): num
 }
 
 export function getReconcileDashboard(db: Database.Database): ReconcileDashboard {
+  const partners = rowCount(db, 'SELECT COUNT(*) AS count FROM partners');
+  const accounts = rowCount(db, 'SELECT COUNT(*) AS count FROM accounts');
+  const fxRates = rowCount(db, 'SELECT COUNT(*) AS count FROM fx_rates');
   const bankTransactions = rowCount(db, 'SELECT COUNT(*) AS count FROM bank_transactions');
   const invoices = rowCount(db, 'SELECT COUNT(*) AS count FROM invoices');
   const matched = rowCount(db, `SELECT COUNT(DISTINCT tx_id) AS count FROM reconciliations WHERE status='matched'`);
@@ -76,6 +79,9 @@ export function getReconcileDashboard(db: Database.Database): ReconcileDashboard
 
   return {
     summary: {
+      partners,
+      accounts,
+      fxRates,
       bankTransactions,
       invoices,
       matched,

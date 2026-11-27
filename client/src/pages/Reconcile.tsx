@@ -252,6 +252,14 @@ function Ready({
 
   return (
     <>
+      <dl className="grid grid-cols-2 gap-4 rounded border border-line bg-white px-4 py-4 text-sm sm:grid-cols-5">
+        <Stat label="Partners" value={s.partners} />
+        <Stat label="Accounts" value={s.accounts} />
+        <Stat label="FX rates" value={s.fxRates} />
+        <Stat label="Invoices" value={s.invoices} />
+        <Stat label="Bank transactions" value={s.bankTransactions} />
+      </dl>
+
       <dl className="grid grid-cols-2 gap-4 rounded border border-line bg-white px-4 py-4 text-sm sm:grid-cols-4">
         <Stat label="Total Bank transactions" value={s.bankTransactions} />
         <Stat label="Total invoices" value={s.invoices} />

@@ -71,6 +71,29 @@ describe('reconciliation', () => {
       options.reference ?? null,
     );
 
+  it('reports row counts for all five data sources', () => {
+    openTestDb();
+    addPartner('K1');
+    db.prepare(
+      `INSERT INTO accounts (account_no, name, account_type, import_run_id, source_file, source_row)
+       VALUES ('00120', 'Cash', 'asset', 1, 'accounts.csv', 2)`,
+    ).run();
+    db.prepare(
+      `INSERT INTO fx_rates (rate_date, currency, rate, import_run_id, source_file, source_row)
+       VALUES ('2026-01-02', 'USD', 1.0321, 1, 'rates.csv', 2)`,
+    ).run();
+    addInvoice('INV-1', 'K1', 10000);
+    addTransaction('TX-1', 10000);
+
+    expect(getReconcileDashboard(db).summary).toMatchObject({
+      partners: 1,
+      accounts: 1,
+      fxRates: 1,
+      invoices: 1,
+      bankTransactions: 1,
+    });
+  });
+
   it('matches an exact invoice reference and does not recreate successful matches', () => {
     openTestDb();
     addPartner('K1', 'DE89370400440532013000');

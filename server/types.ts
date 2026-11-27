@@ -139,8 +139,11 @@ export interface UnpaidInvoice {
 
 export interface ReconcileDashboard {
   summary: {
-    bankTransactions: number;
+    partners: number;
+    accounts: number;
+    fxRates: number;
     invoices: number;
+    bankTransactions: number;
     matched: number;
     matchedReconciliations: number;
     unmatchedTransactions: number;
