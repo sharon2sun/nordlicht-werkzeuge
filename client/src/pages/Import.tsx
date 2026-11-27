@@ -42,12 +42,6 @@ export default function Import() {
     <section className="space-y-8">
       <div>
         <h1 className="text-xl font-semibold">Import legacy data</h1>
-        <p className="mt-1 max-w-prose text-muted">
-          Work through the steps in order, so invoices can link to partners and accounts. Each step checks the
-          file&apos;s columns, not its name, and rejects a file that belongs to another step. Everything runs on this
-          machine. Uploading the same file twice changes nothing.
-        </p>
-        <OrderRule />
       </div>
 
       <ol className="space-y-4">
@@ -63,6 +57,7 @@ export default function Import() {
           />
         ))}
       </ol>
+      <ImportRules />
     </section>
   );
 }
@@ -130,24 +125,75 @@ function StepCard(props: {
   );
 }
 
-/** Explain how repeated single-file invoice imports resolve versions. */
-function OrderRule() {
+function ImportRules() {
+  // String.raw keeps every "\" in the diagrams literal. In a normal template string
+  // a trailing "\" would swallow the line break and break the drawing.
+  const invoices = String.raw`
+
+            incoming  vs  stored
+                    |
+             same status?
+            /            \
+          NO              YES
+          |                |
+ corrected wins     compare invoice_date
+ over open.                |
+ Upload order        +-----+-----+
+ and date do         |           |
+ not matter.     different      same
+                     |           |
+               newer date    all fields
+               wins          identical?
+                              /     \
+                            YES      NO
+                             |        |
+                          no-op    keep stored,
+                       (no update  flag for review
+                        no warning)`;
+
+  const others = String.raw`
+partners, accounts, FX rates, bank transactions
+
+              file uploaded
+                    |
+        same SHA-256 already imported
+        for this entity?
+           /                 \
+         YES                  NO
+          |                    |
+    skip the file.       for each row:
+    nothing changes.     natural key stored?
+                            /          \
+                          NO            YES
+                           |             |
+                        insert       update the whole
+                                     stored row with
+                                     the incoming row
+
+Natural keys
+  partners   partner_no
+  accounts   account
+  fx_rates   date + currency
+  bank       id (e.g. TX000410)`;
+
+  const pre = 'overflow-x-auto whitespace-pre px-4 py-3 font-mono text-[13px] leading-5 text-ink';
   return (
-    <details className="mt-3 max-w-prose rounded border border-line bg-white text-sm">
-      <summary className="cursor-pointer px-4 py-2 font-medium">How repeated invoice imports are handled</summary>
-      <div className="space-y-2 border-t border-line px-4 py-3 text-muted">
-        <p>
-          Select one invoice file per upload. If you have more files, upload them one at a time. For an invoice
-          number already in the database, the incoming row is evaluated against the stored version:
-        </p>
-        <ul className="list-disc space-y-1 pl-5">
-          <li>When the stored and incoming statuses differ, <span className="font-mono">corrected</span> always wins over <span className="font-mono">open</span>, regardless of upload order or invoice date.</li>
-          <li>When statuses are the same, the newer invoice date wins.</li>
-          <li>If every field is identical, no update is made and no error or duplicate warning is shown.</li>
-          <li>If status and invoice date are identical but other fields differ, the invoice is kept and flagged for manual review.</li>
-        </ul>
+    <section aria-labelledby="import-rules-title" className="mt-4 w-full space-y-3">
+      <div>
+        <h2 id="import-rules-title" className="text-lg font-semibold">Re-importing? See what happens to your data</h2>
+        <p className="mt-1 text-sm text-muted">A quick guide to how existing records are handled.</p>
       </div>
-    </details>
+      <div className="grid w-full grid-cols-1 gap-4 md:grid-cols-2">
+        <article className="min-w-0 rounded border border-line bg-white">
+          <h3 className="border-b border-line px-4 py-3 font-semibold">INVOICES - same invoice number already stored</h3>
+          <pre className={pre} tabIndex={0}>{invoices}</pre>
+        </article>
+        <article className="min-w-0 rounded border border-line bg-white">
+          <h3 className="border-b border-line px-4 py-3 font-semibold">ALL OTHER ENTITIES (invoice rules do not apply here)</h3>
+          <pre className={pre} tabIndex={0}>{others}</pre>
+        </article>
+      </div>
+    </section>
   );
 }
 
