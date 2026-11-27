@@ -94,6 +94,51 @@ describe('reconciliation', () => {
     });
   });
 
+  it('filters manual-match candidates by case-insensitive partial primary key', () => {
+    openTestDb();
+    addInvoice('INV-ABC-123', 'K1', 10000);
+    addInvoice('INV-XYZ-456', 'K1', 10000);
+    addTransaction('TX-ABC-123', 10000);
+    addTransaction('TX-XYZ-456', 10000);
+
+    const invoices = getUnpaidInvoicesPage(db, 1, 'invoiceDate', 'desc', false, 'abc');
+    expect(invoices.total).toBe(1);
+    expect(invoices.rows.map((invoice) => invoice.invoiceNo)).toEqual(['INV-ABC-123']);
+
+    const transactions = getUnmatchedTransactionsPage(db, 1, 'desc', 'abc');
+    expect(transactions.total).toBe(1);
+    expect(transactions.rows.map((transaction) => transaction.txId)).toEqual(['TX-ABC-123']);
+  });
+
+  it('includes invoice and IBAN-matched partner details in manual-match candidates', () => {
+    openTestDb();
+    addPartner('K1', 'DE89370400440532013000');
+    db.prepare(`UPDATE partners SET vat_id='DE123456789', city='Berlin' WHERE partner_no='K1'`).run();
+    addInvoice('INV-DETAILS', 'K1', 10000);
+    db.prepare(`UPDATE invoices SET doc_type='credit_note', description='Credit for returned goods', status='corrected'`).run();
+    addTransaction('TX-DETAILS', 10000, { iban: 'DE89370400440532013000' });
+
+    expect(getUnpaidInvoicesPage(db, 1, 'invoiceDate', 'desc').rows[0]).toMatchObject({
+      docType: 'credit_note',
+      description: 'Credit for returned goods',
+      status: 'corrected',
+    });
+    expect(getUnmatchedTransactionsPage(db, 1, 'desc').rows[0]).toMatchObject({
+      counterpartyType: 'customer',
+      vatId: 'DE123456789',
+      city: 'Berlin',
+    });
+
+    addPartner('K2', 'DE89370400440532013000');
+    const ambiguousPartner = getUnmatchedTransactionsPage(db, 1, 'desc');
+    expect(ambiguousPartner.rows).toHaveLength(1);
+    expect(ambiguousPartner.rows[0]).toMatchObject({
+      counterpartyType: null,
+      vatId: null,
+      city: null,
+    });
+  });
+
   it('matches an exact invoice reference and does not recreate successful matches', () => {
     openTestDb();
     addPartner('K1', 'DE89370400440532013000');

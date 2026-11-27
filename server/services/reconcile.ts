@@ -99,25 +99,40 @@ export function getUnmatchedTransactionsPage(
   db: Database.Database,
   requestedPage: number,
   order: PageOrder,
+  search = '',
 ): PaginatedRows<UnmatchedTransaction> {
-  const total = rowCount(db, `SELECT COUNT(*) AS count FROM bank_transactions WHERE reconcile_status IS NOT 'success'`);
+  const where = `tx.reconcile_status IS NOT 'success'${search ? ' AND instr(lower(tx.tx_id), lower(?)) > 0' : ''}`;
+  const params = search ? [search] : [];
+  const total = rowCount(db, `SELECT COUNT(*) AS count FROM bank_transactions tx WHERE ${where}`, ...params);
   const page = pageBounds(total, requestedPage);
   const direction = order === 'asc' ? 'ASC' : 'DESC';
   const rows = db.prepare(
-    `SELECT tx_id AS txId, booking_date AS bookingDate, amount_cents AS amountCents,
-            currency, counterparty_name AS counterparty, counterparty_iban AS iban,
-            reference, source_file AS sourceFile, source_row AS sourceRow,
-            reconcile_status AS reconcileStatus, reconcile_reason AS reconcileReason
-     FROM bank_transactions WHERE reconcile_status IS NOT 'success'
-     ORDER BY booking_date ${direction}, tx_id ${direction}
+    `SELECT tx.tx_id AS txId, tx.booking_date AS bookingDate, tx.amount_cents AS amountCents,
+            tx.currency, tx.counterparty_name AS counterparty, tx.counterparty_iban AS iban,
+            partner.counterpartyType, partner.vatId, partner.city,
+            tx.reference, tx.source_file AS sourceFile, tx.source_row AS sourceRow,
+            tx.reconcile_status AS reconcileStatus, tx.reconcile_reason AS reconcileReason
+     FROM bank_transactions tx
+     LEFT JOIN (
+       SELECT iban, MIN(partner_type) AS counterpartyType, MIN(vat_id) AS vatId, MIN(city) AS city
+       FROM partners
+       WHERE iban IS NOT NULL
+       GROUP BY iban
+       HAVING COUNT(*) = 1
+     ) partner ON partner.iban = tx.counterparty_iban
+     WHERE ${where}
+     ORDER BY tx.booking_date ${direction}, tx.tx_id ${direction}
      LIMIT ? OFFSET ?`,
-  ).all(PAGE_SIZE, page.offset) as Array<{
+  ).all(...params, PAGE_SIZE, page.offset) as Array<{
     txId: string;
     bookingDate: string;
     amountCents: number;
     currency: string;
     counterparty: string | null;
     iban: string | null;
+    counterpartyType: 'customer' | 'supplier' | null;
+    vatId: string | null;
+    city: string | null;
     reference: string | null;
     sourceFile: string;
     sourceRow: number;
@@ -138,28 +153,37 @@ export function getUnpaidInvoicesPage(
   sortBy: 'invoiceDate' | 'dueDate',
   order: PageOrder,
   eligibleOnly = false,
+  search = '',
 ): PaginatedRows<UnpaidInvoice> {
-  const where = eligibleOnly
-    ? `reconcile_status IS NOT 'success' AND needs_review=FALSE`
-    : `reconcile_status IS NOT 'success'`;
-  const total = rowCount(db, `SELECT COUNT(*) AS count FROM invoices WHERE ${where}`);
+  const conditions = [
+    eligibleOnly
+      ? `reconcile_status IS NOT 'success' AND needs_review=FALSE`
+      : `reconcile_status IS NOT 'success'`,
+  ];
+  if (search) conditions.push('instr(lower(invoice_no), lower(?)) > 0');
+  const where = conditions.join(' AND ');
+  const params = search ? [search] : [];
+  const total = rowCount(db, `SELECT COUNT(*) AS count FROM invoices WHERE ${where}`, ...params);
   const page = pageBounds(total, requestedPage);
   const direction = order === 'asc' ? 'ASC' : 'DESC';
   const dateColumn = sortBy === 'dueDate' ? 'due_date' : 'invoice_date';
   const rows = db.prepare(
     `SELECT invoice_no AS invoiceNo, partner_no AS partnerNo, invoice_date AS invoiceDate,
-            due_date AS dueDate, gross_cents AS amountCents, currency, status,
+            due_date AS dueDate, doc_type AS docType, description,
+            gross_cents AS amountCents, currency, status,
             source_file AS sourceFile, source_row AS sourceRow,
             reconcile_status AS reconcileStatus, reconcile_reason AS reconcileReason,
             needs_review = TRUE AS needsReview, review_reason AS reviewReason
      FROM invoices WHERE ${where}
      ORDER BY ${dateColumn} IS NULL, ${dateColumn} ${direction}, invoice_no ${direction}
      LIMIT ? OFFSET ?`,
-  ).all(PAGE_SIZE, page.offset) as Array<{
+  ).all(...params, PAGE_SIZE, page.offset) as Array<{
     invoiceNo: string;
     partnerNo: string;
     invoiceDate: string;
     dueDate: string | null;
+    docType: 'invoice' | 'credit_note';
+    description: string | null;
     amountCents: number;
     currency: string;
     status: 'open' | 'corrected';

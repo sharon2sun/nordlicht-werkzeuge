@@ -510,10 +510,14 @@ function ManualMatchDialog({
   onConfirmed: (data: ReconcileDashboard) => void;
 }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [candidateSearch, setCandidateSearch] = useState('');
   const [explanation, setExplanation] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isTransactionAnchor = anchor.kind === 'transaction';
+  const candidateParams = new URLSearchParams();
+  if (isTransactionAnchor) candidateParams.set('eligibleOnly', 'true');
+  if (candidateSearch.trim()) candidateParams.set('search', candidateSearch.trim());
   const pagination = useServerPage<
     UnpaidInvoice | UnmatchedTransaction,
     'invoiceDate' | 'dueDate' | 'bookingDate'
@@ -521,7 +525,7 @@ function ManualMatchDialog({
     isTransactionAnchor ? '/api/reconcile/unpaid' : '/api/reconcile/unmatched',
     isTransactionAnchor ? 'invoiceDate' : 'bookingDate',
     refreshKey,
-    isTransactionAnchor ? 'eligibleOnly=true' : '',
+    candidateParams.toString(),
   );
   const candidates = pagination.load.state === 'ready' ? pagination.load.data.rows : [];
   const selectedCount = selectedIds.size;
@@ -569,7 +573,7 @@ function ManualMatchDialog({
         aria-modal="true"
         aria-labelledby="manual-match-title"
         onSubmit={(event) => void confirm(event)}
-        className="w-full max-w-2xl space-y-4 rounded border border-line bg-white p-5 shadow-xl"
+        className="flex h-[min(44rem,calc(100dvh-2rem))] w-full max-w-2xl min-h-0 flex-col space-y-4 overflow-hidden rounded border border-line bg-white p-5 shadow-xl"
       >
         <div>
           <h2 id="manual-match-title" className="text-lg font-semibold">Confirm manual match</h2>
@@ -578,7 +582,20 @@ function ManualMatchDialog({
             Select {isTransactionAnchor ? 'one or more invoices' : 'one or more bank transactions'} to match.
           </p>
         </div>
-        <div className="max-h-64 overflow-auto rounded border border-line">
+        <label className="block text-sm font-medium">
+          Search by {isTransactionAnchor ? 'invoice number' : 'transaction ID'}
+          <input
+            type="search"
+            value={candidateSearch}
+            onChange={(event) => {
+              setCandidateSearch(event.target.value);
+              pagination.setPage(1);
+            }}
+            placeholder={`Enter part of the ${isTransactionAnchor ? 'invoice number' : 'transaction ID'}`}
+            className="mt-1 block w-full rounded border border-line px-3 py-2 font-normal"
+          />
+        </label>
+        <div className="min-h-0 flex-1 overflow-y-auto rounded border border-line">
           {pagination.load.state === 'loading' ? (
             <p className="px-4 py-5 text-sm text-muted">Loading candidates…</p>
           ) : pagination.load.state === 'error' ? (
@@ -588,7 +605,9 @@ function ManualMatchDialog({
             </div>
           ) : pagination.total === 0 ? (
             <p className="px-4 py-5 text-sm text-muted">
-              No {isTransactionAnchor ? 'unpaid invoices' : 'unmatched transactions'} are available.
+              {candidateSearch.trim()
+                ? `No ${isTransactionAnchor ? 'invoice' : 'transaction'} candidates match your search.`
+                : `No ${isTransactionAnchor ? 'unpaid invoices' : 'unmatched transactions'} are available.`}
             </p>
           ) : (
             <ul className="divide-y divide-line">
@@ -608,6 +627,12 @@ function ManualMatchDialog({
                           <span className="mt-1 block text-xs text-muted">
                             Invoice date {invoice.invoiceDate} · due {invoice.dueDate ?? '—'}
                           </span>
+                          <span className="mt-1 block text-xs text-muted">
+                            Type: {invoice.docType === 'credit_note' ? 'Credit note' : 'Invoice'} · Status: {invoice.status}
+                          </span>
+                          <span className="mt-1 block text-xs text-muted">
+                            Description: {invoice.description ?? '—'}
+                          </span>
                         </span>
                       </label>
                     </li>
@@ -625,6 +650,9 @@ function ManualMatchDialog({
                           <span className="ml-3 num">{money(transaction.amountCents, transaction.currency)}</span>
                           <span className="mt-1 block text-xs text-muted">
                             {transaction.bookingDate} · {transaction.counterparty ?? 'No counterparty'}
+                          </span>
+                          <span className="mt-1 block text-xs text-muted">
+                            Counterparty type: {transaction.counterpartyType ?? '—'} · VAT ID: {transaction.vatId ?? '—'} · City: {transaction.city ?? '—'}
                           </span>
                         </span>
                       </label>

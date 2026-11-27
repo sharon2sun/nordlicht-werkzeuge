@@ -47,14 +47,20 @@ describe('uploaded data browser', () => {
         status, needs_review, import_run_id, source_file, source_row)
        VALUES (?, 'K00001', 'invoice', ?, 'EUR', 100, 19, 119, 'open', FALSE, ?, 'invoices.csv', ?)`,
     ).run('RE-1', '2026-03-01', runId, 2);
+    db.prepare(`UPDATE invoices SET description='Initial sale' WHERE invoice_no='RE-1'`).run();
 
     const invoices = getDataPage(db, 'invoices', 1, 'invoice_date', 'desc', '');
     expect(invoices.rows[0].invoice_no).toBe('RE-1');
+    expect(invoices.rows[0]).toMatchObject({
+      doc_type: 'invoice',
+      status: 'open',
+      description: 'Initial sale',
+    });
     expect(getDataPage(db, 'invoices', 1, 'invoice_date', 'asc', 'RE-1').rows).toHaveLength(1);
     expect(getDataPage(db, 'invoices', 1, 'invoice_date', 'asc', 're-').rows.map((row) => row.invoice_no)).toEqual(['RE-1']);
   });
 
-  it('supports account number, composite FX key, and transaction ID searches', () => {
+  it('supports account number, FX rate date, and transaction ID searches', () => {
     openTestDb();
     const runId = addRun();
     db.prepare(
@@ -73,11 +79,50 @@ describe('uploaded data browser', () => {
 
     expect(getDataPage(db, 'accounts', 1, 'account_no', 'desc', '00120').rows).toHaveLength(1);
     expect(getDataPage(db, 'accounts', 1, 'account_no', 'desc', '120').rows.map((row) => row.account_no)).toEqual(['00120']);
-    expect(getDataPage(db, 'fx_rates', 1, 'rate_date', 'desc', '2026-01-02,USD').rows).toHaveLength(1);
-    expect(getDataPage(db, 'fx_rates', 1, 'rate_date', 'desc', '2026-01,usd').rows).toHaveLength(1);
-    expect(getDataPage(db, 'fx_rates', 1, 'rate_date', 'desc', 'usd').rows).toHaveLength(1);
+    expect(getDataPage(db, 'fx_rates', 1, 'rate_date', 'desc', '2026-01').rows).toHaveLength(1);
+    expect(getDataPage(db, 'fx_rates', 1, 'rate_date', 'desc', 'usd').rows).toHaveLength(0);
     expect(getDataPage(db, 'bank_transactions', 1, 'booking_date', 'desc', 'TX-1').rows).toHaveLength(1);
     expect(getDataPage(db, 'bank_transactions', 1, 'booking_date', 'desc', 'tx-').rows).toHaveLength(1);
+  });
+
+  it('adds partner details to bank transactions only for a unique IBAN match', () => {
+    openTestDb();
+    const runId = addRun();
+    db.prepare(
+      `INSERT INTO partners
+       (partner_no, partner_type, name, vat_id, iban, city, import_run_id, source_file, source_row)
+       VALUES ('K00001', 'customer', 'Customer', 'DE123456789', 'DE89370400440532013000',
+               'Berlin', ?, 'partners.csv', 2)`,
+    ).run(runId);
+    db.prepare(
+      `INSERT INTO bank_transactions
+       (tx_id, booking_date, amount_cents, currency, counterparty_name, counterparty_iban,
+        import_run_id, source_file, source_row)
+       VALUES ('TX-1', '2026-01-15', 12550, 'EUR', 'Customer', 'DE89370400440532013000',
+               ?, 'bank.json', 2)`,
+    ).run(runId);
+
+    const uniqueMatch = getDataPage(db, 'bank_transactions', 1, 'booking_date', 'desc', '');
+    expect(uniqueMatch.total).toBe(1);
+    expect(uniqueMatch.rows[0]).toMatchObject({
+      counterparty_type: 'customer',
+      counterparty_vat_id: 'DE123456789',
+      counterparty_city: 'Berlin',
+    });
+
+    db.prepare(
+      `INSERT INTO partners
+       (partner_no, partner_type, name, vat_id, iban, city, import_run_id, source_file, source_row)
+       VALUES ('K00002', 'supplier', 'Other customer', 'DE987654321', 'DE89370400440532013000',
+               'Hamburg', ?, 'partners.csv', 3)`,
+    ).run(runId);
+    const ambiguousMatch = getDataPage(db, 'bank_transactions', 1, 'booking_date', 'desc', '');
+    expect(ambiguousMatch.total).toBe(1);
+    expect(ambiguousMatch.rows[0]).toMatchObject({
+      counterparty_type: null,
+      counterparty_vat_id: null,
+      counterparty_city: null,
+    });
   });
 
   it('paginates 100 rows and keeps a stable primary-key order', () => {

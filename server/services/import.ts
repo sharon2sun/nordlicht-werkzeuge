@@ -63,8 +63,8 @@ function recordRun(db: Database.Database, r: RunRecord): number {
  * Imports one file for the entity the user declared (the file name is never used).
  * Gate 0: the file's header / keys must fit the declared entity, otherwise the whole file is rejected.
  * Layer 1 idempotency: a byte-identical file already imported for this entity is skipped (SHA-256).
- * Layer 2 idempotency: handlers insert only unseen natural keys. Existing keys are skipped
- *                      for entities outside invoices; invoice keys use DECISION-003 conflict rules.
+ * Layer 2 idempotency: handlers update existing natural keys for non-invoice entities;
+ *                      invoice keys use DECISION-003 conflict rules.
  */
 export function importFile(db: Database.Database, file: UploadedFile, kind: FileKind): ImportResult {
   const fileSha256 = sha256(file.buffer);

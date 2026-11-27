@@ -51,18 +51,10 @@ const configs: Record<DataKind, DataConfig> = {
           params: [],
         };
       }
-      if (search.includes(',')) {
-        const [rateDate = '', currency = ''] = search.split(',').map((value) => value.trim());
-        return {
-          sql: `SELECT rate_date, currency, rate, source_file, source_row
-                FROM fx_rates WHERE ${contains('rate_date')} AND ${contains('currency')}`,
-          params: [rateDate, currency],
-        };
-      }
       return {
         sql: `SELECT rate_date, currency, rate, source_file, source_row
-              FROM fx_rates WHERE ${contains('rate_date')} OR ${contains('currency')}`,
-        params: [search, search],
+              FROM fx_rates WHERE ${contains('rate_date')}`,
+        params: [search],
       };
     },
   },
@@ -88,8 +80,20 @@ const configs: Record<DataKind, DataConfig> = {
     query: (search) => ({
       sql: `SELECT tx_id, booking_date, value_date, amount_cents, currency,
                    amount_eur_cents, fx_rate, counterparty_name, counterparty_iban,
+                   matched_partner.counterparty_type AS counterparty_type,
+                   matched_partner.vat_id AS counterparty_vat_id,
+                   matched_partner.city AS counterparty_city,
                    reference, reconcile_status, reconcile_reason, source_file, source_row
-            FROM bank_transactions${search ? ` WHERE ${contains('tx_id')}` : ''}`,
+            FROM bank_transactions
+            LEFT JOIN (
+              SELECT iban, MIN(partner_type) AS counterparty_type,
+                     MIN(vat_id) AS vat_id, MIN(city) AS city
+              FROM partners
+              WHERE iban IS NOT NULL
+              GROUP BY iban
+              HAVING COUNT(*) = 1
+            ) AS matched_partner ON matched_partner.iban = bank_transactions.counterparty_iban
+            ${search ? `WHERE ${contains('bank_transactions.tx_id')}` : ''}`,
       params: search ? [search] : [],
     }),
   },

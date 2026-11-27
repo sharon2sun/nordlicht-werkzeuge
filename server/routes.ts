@@ -110,11 +110,13 @@ export function createRouter(db: Database.Database): Router {
   api.get('/reconcile/unmatched', (req, res) => {
     const query = parsePageQuery(req, res, ['bookingDate'], 'bookingDate');
     if (!query) return;
-    res.json(getUnmatchedTransactionsPage(db, query.page, query.order));
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    res.json(getUnmatchedTransactionsPage(db, query.page, query.order, search));
   });
   api.get('/reconcile/unpaid', (req, res) => {
     const query = parsePageQuery(req, res, ['invoiceDate', 'dueDate'], 'invoiceDate');
     if (!query) return;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const eligibleOnly = req.query.eligibleOnly === 'true';
     if (req.query.eligibleOnly !== undefined && req.query.eligibleOnly !== 'true' && req.query.eligibleOnly !== 'false') {
       return res.status(400).json({ error: 'eligibleOnly must be "true" or "false".' });
@@ -125,6 +127,7 @@ export function createRouter(db: Database.Database): Router {
       query.sort,
       query.order,
       eligibleOnly,
+      search,
     ));
   });
   api.get('/reconcile/matched', (req, res) => {

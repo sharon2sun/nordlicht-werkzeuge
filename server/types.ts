@@ -116,6 +116,9 @@ export interface UnmatchedTransaction {
   currency: string;
   counterparty: string | null;
   iban: string | null;
+  counterpartyType: 'customer' | 'supplier' | null;
+  vatId: string | null;
+  city: string | null;
   reference: string | null;
   reconcileStatus: ReconcileStatus | null;
   reconcileReason: string | null;
@@ -127,6 +130,8 @@ export interface UnpaidInvoice {
   partnerNo: string | null;
   invoiceDate: string;
   dueDate: string | null;
+  docType: 'invoice' | 'credit_note';
+  description: string | null;
   amountCents: number;
   currency: string;
   status: 'open' | 'corrected';

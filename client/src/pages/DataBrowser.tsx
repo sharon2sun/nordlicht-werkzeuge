@@ -9,7 +9,11 @@ interface KindConfig {
   primaryKeyLabel: string;
   defaultSort: string;
   dateSorts: Array<{ key: string; label: string }>;
-  columns: Array<{ key: string; label: string; format?: 'money' | 'boolean' | 'source' }>;
+  columns: Array<{
+    key: string;
+    label: string;
+    format?: 'money' | 'boolean' | 'source' | 'invoice_details' | 'counterparty_details';
+  }>;
 }
 
 const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
@@ -52,7 +56,7 @@ const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
     id: 'fx_rates',
     config: {
       label: 'FX rates',
-      primaryKeyLabel: 'rate_date,currency',
+      primaryKeyLabel: 'rate_date',
       defaultSort: 'rate_date',
       dateSorts: [{ key: 'rate_date', label: 'Rate date' }],
       columns: [
@@ -78,8 +82,8 @@ const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
         { key: 'partner_no', label: 'Partner no.' },
         { key: 'invoice_date', label: 'Invoice date' },
         { key: 'due_date', label: 'Due date' },
-        { key: 'gross_cents', label: 'Gross', format: 'money' },
-        { key: 'status', label: 'Status' },
+        { key: 'gross_cents', label: 'Gross / Currency', format: 'money' },
+        { key: 'invoice_details', label: 'Type · Status · Description', format: 'invoice_details' },
         { key: 'source_row', label: 'Source' },
       ],
     },
@@ -98,8 +102,8 @@ const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
         { key: 'tx_id', label: 'Transaction ID' },
         { key: 'booking_date', label: 'Booking date' },
         { key: 'value_date', label: 'Value date' },
-        { key: 'amount_cents', label: 'Amount', format: 'money' },
-        { key: 'counterparty_name', label: 'Counterparty' },
+        { key: 'amount_cents', label: 'Amount / Currency', format: 'money' },
+        { key: 'counterparty_name', label: 'Counterparty', format: 'counterparty_details' },
         { key: 'reference', label: 'Reference' },
         { key: 'source_row', label: 'Source' },
       ],
@@ -107,7 +111,22 @@ const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
   },
 ];
 
-function display(row: Row, key: string, format?: 'money' | 'boolean' | 'source') {
+function display(
+  row: Row,
+  key: string,
+  format?: 'money' | 'boolean' | 'source' | 'invoice_details' | 'counterparty_details',
+) {
+  if (format === 'invoice_details') {
+    const type = row.doc_type === 'credit_note' ? 'Credit note' : 'Invoice';
+    return `${type} · ${String(row.status ?? '—')} · ${String(row.description ?? '—')}`;
+  }
+  if (format === 'counterparty_details') {
+    const name = String(row.counterparty_name ?? '—');
+    const type = String(row.counterparty_type ?? '—');
+    const vatId = String(row.counterparty_vat_id ?? '—');
+    const city = String(row.counterparty_city ?? '—');
+    return `${name} · ${type} · ${city} | VAT ID: ${vatId}`;
+  }
   const value = row[key];
   if (key === 'source_row') {
     return `${String(row.source_file ?? '')}:${String(row.source_row ?? '')}`;
@@ -226,7 +245,7 @@ export default function DataBrowser() {
             type="search"
             value={search}
             onChange={(event) => { setSearch(event.target.value); setPage(1); }}
-            placeholder={active.primaryKeyLabel === 'rate_date,currency' ? '2026-01-02,USD' : `Enter ${active.primaryKeyLabel}`}
+            placeholder={`Enter ${active.primaryKeyLabel}`}
             className="w-full rounded border border-line bg-white px-3 py-2 text-sm"
           />
         </label>
@@ -261,7 +280,14 @@ export default function DataBrowser() {
             {data?.rows.map((row, index) => (
               <tr key={index} className="align-top">
                 {active.columns.map((column) => (
-                  <td key={column.key} className={`px-3 py-2 ${column.format === 'money' ? 'num text-right' : ''}`}>
+                  <td
+                    key={column.key}
+                    className={`px-3 py-2 ${column.format === 'money' ? 'num text-right' : ''} ${
+                      column.format === 'invoice_details' || column.format === 'counterparty_details'
+                        ? 'max-w-xs whitespace-normal break-words'
+                        : ''
+                    }`}
+                  >
                     {display(row, column.key, column.format)}
                   </td>
                 ))}
