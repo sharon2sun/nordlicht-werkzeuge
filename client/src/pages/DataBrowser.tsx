@@ -12,7 +12,7 @@ interface KindConfig {
   columns: Array<{
     key: string;
     label: string;
-    format?: 'money' | 'boolean' | 'source' | 'invoice_details' | 'counterparty_details';
+    format?: 'money' | 'boolean' | 'source' | 'invoice_details' | 'counterparty_details' | 'reconciled';
   }>;
 }
 
@@ -78,6 +78,7 @@ const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
         { key: 'due_date', label: 'Due date' },
       ],
       columns: [
+        { key: 'reconcile_status', label: 'Reconciled', format: 'reconciled' },
         { key: 'invoice_no', label: 'Invoice no.' },
         { key: 'partner_no', label: 'Partner no.' },
         { key: 'invoice_date', label: 'Invoice date' },
@@ -99,6 +100,7 @@ const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
         { key: 'value_date', label: 'Value date' },
       ],
       columns: [
+        { key: 'reconcile_status', label: 'Reconciled', format: 'reconciled' },
         { key: 'tx_id', label: 'Transaction ID' },
         { key: 'booking_date', label: 'Booking date' },
         { key: 'value_date', label: 'Value date' },
@@ -114,7 +116,7 @@ const KINDS: Array<{ id: DataKind; config: KindConfig }> = [
 function display(
   row: Row,
   key: string,
-  format?: 'money' | 'boolean' | 'source' | 'invoice_details' | 'counterparty_details',
+  format?: 'money' | 'boolean' | 'source' | 'invoice_details' | 'counterparty_details' | 'reconciled',
 ) {
   if (format === 'invoice_details') {
     const type = row.doc_type === 'credit_note' ? 'Credit note' : 'Invoice';
@@ -139,6 +141,22 @@ function display(
     return `${(cents / 100).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${currency ? ` ${currency}` : ''}`;
   }
   return String(value);
+}
+
+function ReconciledIcon() {
+  return (
+    <svg
+      role="img"
+      aria-label="Reconciled"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      className="mx-auto h-4 w-4 text-green-600"
+    >
+      <path strokeLinecap="round" strokeLinejoin="round" d="m4 10 4 4 8-8" />
+    </svg>
+  );
 }
 
 export default function DataBrowser() {
@@ -283,12 +301,16 @@ export default function DataBrowser() {
                   <td
                     key={column.key}
                     className={`px-3 py-2 ${column.format === 'money' ? 'num text-right' : ''} ${
+                      column.format === 'reconciled' ? 'text-center' : ''
+                    } ${
                       column.format === 'invoice_details' || column.format === 'counterparty_details'
                         ? 'max-w-xs whitespace-normal break-words'
                         : ''
                     }`}
                   >
-                    {display(row, column.key, column.format)}
+                    {column.format === 'reconciled'
+                      ? (row.reconcile_status === 'success' ? <ReconciledIcon /> : null)
+                      : display(row, column.key, column.format)}
                   </td>
                 ))}
               </tr>
