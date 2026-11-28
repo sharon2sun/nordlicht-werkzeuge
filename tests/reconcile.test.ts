@@ -308,7 +308,10 @@ describe('reconciliation', () => {
 
     const overview = runReconciliation(db);
     expect(overview.summary.matched).toBe(1);
-    expect(db.prepare('SELECT method FROM reconciliations').get()).toEqual({ method: 'heuristic' });
+    expect(db.prepare('SELECT method, explanation FROM reconciliations').get()).toEqual({
+      method: 'heuristic',
+      explanation: 'EUR amount matches and booking date is within 3 days of the invoice due date. Daily FX rate for 2026-01-06: 1 EUR = 1.1 USD.',
+    });
     expect(db.prepare('SELECT amount_eur_cents, fx_rate FROM bank_transactions').get()).toEqual({
       amount_eur_cents: 10000,
       fx_rate: 1.1,

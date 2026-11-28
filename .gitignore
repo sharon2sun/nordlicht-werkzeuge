@@ -3,6 +3,7 @@ node_modules/
 
 # Database 
 data/*.db
+data/*.sql
 
 # Environment
 .env
