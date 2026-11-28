@@ -70,6 +70,8 @@
 - Each upload button selects and submits exactly one file per request. Additional files are uploaded in separate requests.
 - Reconciliation remains an explicit, synchronous action initiated with **Run Reconciliation**.
 - No reconciliation job table or Refresh button is needed for this synchronous workflow.
+- `chart_of_accounts.csv` is imported and validated like every other entity, but reconciliation does not use it. No link between invoices and accounts is invented.
+
 
 ### Plan for v2
 
@@ -89,3 +91,10 @@ Goal: reconciliation of large data sets never holds a request open, and user alw
 - **Job exclusivity and batching.** Run Reconciliation creates a job and returns at once. A `reconciliation_jobs` table persists status, start and end time, counters and a result summary. Only one background job may be `processing` across the system: import and reconciliation jobs are mutually exclusive, and another job cannot start until the current one finishes, fails, or is cancelled. Reconciliation processes bank transactions in batches of 1,000.
 - **Job interruption and cancellation.** If the server stops unexpectedly, the interrupted job stays `processing` until the next server startup, when recovery marks it `failed`. If the user cancels a job, it is marked `cancelled`.
 - **Two progress bars.** One shows invoices processed of invoices total, the other bank transactions processed of transactions total.
+
+#### Requirement 3: Chart of Accounts
+
+- **Posting rules instead of hard-coded accounts.** Add a `posting_rules` table that maps facts the invoice data already carries (partner type from the K/L prefix, `doc_type`, `vat_rate`, currency) to a receivable, payable, revenue, expense or VAT account. A rule must point to an existing account and, where the account type allows, to an account of a suitable kind. If no rule or several rules apply, the invoice is flagged for review. The system never guesses.
+- **Journal entries from invoices and matches.** Add `journal_entries` and `journal_lines`. An invoice produces a proposed entry (for a customer invoice: debit receivable, credit revenue and VAT; reversed for supplier invoices and credit notes). A confirmed reconciliation produces the bank entry that clears the receivable or payable. Every entry must balance and carries its source file and row, or the reconciliation id. Unmatched bank transactions are posted to a clearing account until they are resolved.
+- **Approval and immutability.** An operator approves proposed entries before they are posted.
+- **Control-account check.** Verify that the sum of open customer invoices equals the receivables control account balance, and the same for payables. A difference is shown together with the records behind it.

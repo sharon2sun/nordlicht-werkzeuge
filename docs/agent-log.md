@@ -88,3 +88,36 @@ None of these systems have a built-in "ambiguous number" review queue. The impli
 **Fix:** implement a `decodeText` function
 
 ---
+
+## Session 8: Initialize DB schema
+
+**Input to Agent:** I pasted all headers or json keys for each entity, generate db schema.
+
+**Agent Output:** 001_init.sql is generated.
+
+---
+
+## Session 9: Money field
+
+**Input to Agent:** Why store money as integer cents instead of decimals?
+
+**Agent Output:** 
+1. Why not store money as decimals
+
+Computers store decimals in binary, and many numbers that look tidy in decimal cannot be written exactly in binary, but a very close approximation instead. The classic example: in most programming languages, 0.1 + 0.2 gives 0.30000000000000004, not 0.3. In finance this matters for two reasons:
+- Reconciliation depends on equality. Two amounts that both look like 4735.55 could fail to compare as equal after some arithmetic, and a correct match would be missed.
+- Errors accumulate.
+
+2. How integer cents solve it
+
+I store 8.269,69 euros as the integer 826969 cents. Integer addition, subtraction and comparison are exact.
+
+---
+
+## Session 9: Accounts not used
+
+**Input to Agent:** File chart_of_accounts is imported but those data is not used in reconciliation, why?
+
+**Agent Output:** In v1, the chart of accounts is validated reference data. The invoice export carries no account assignment, so there is nothing to check against it. Accounts become essential in the next step: turning each match into a journal entry, and checking that invoices add up to the receivables and payables control accounts.
+
+---
