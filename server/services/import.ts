@@ -69,10 +69,37 @@ function recordRun(db: Database.Database, r: RunRecord): number {
 export function importFile(db: Database.Database, file: UploadedFile, kind: FileKind): ImportResult {
   const fileSha256 = sha256(file.buffer);
   const base = { fileName: file.fileName, fileSha256, kind, total: 0, inserted: 0, updated: 0, skipped: 0, rejected: 0, flagged: 0, errors: [] as RowError[] };
-  const finish = (r: RunRecord): ImportResult => ({ ...r, runId: recordRun(db, r) });
+  const logResult = (result: ImportResult): ImportResult => {
+    const log = result.status === 'failed' ? console.warn : console.info;
+    log('[import] file finished', {
+      fileName: result.fileName,
+      kind: result.kind,
+      runId: result.runId,
+      status: result.status,
+      total: result.total,
+      inserted: result.inserted,
+      updated: result.updated,
+      skipped: result.skipped,
+      rejected: result.rejected,
+      flagged: result.flagged,
+    });
+    return result;
+  };
+  const finish = (r: RunRecord): ImportResult => logResult({ ...r, runId: recordRun(db, r) });
+
+  console.info('[import] file started', {
+    fileName: file.fileName,
+    kind,
+    sizeBytes: file.buffer.length,
+  });
 
   const shapeErrors = checkSignature(kind, file.fileName, file.buffer);
   if (shapeErrors.length > 0) {
+    console.warn('[import] file rejected by signature check', {
+      fileName: file.fileName,
+      kind,
+      errorCount: shapeErrors.length,
+    });
     return finish({
       ...base,
       status: 'failed',
@@ -87,6 +114,12 @@ export function importFile(db: Database.Database, file: UploadedFile, kind: File
   .get(fileSha256, kind) as { id: number; total_rows: number; skipped_rows: number | null; errors_json: string } | undefined;
   if (prior) {
     const priorErrors = JSON.parse(prior.errors_json) as RowError[];
+    console.info('[import] duplicate file skipped', {
+      fileName: file.fileName,
+      kind,
+      priorRunId: prior.id,
+      total: prior.total_rows,
+    });
     return finish({
       ...base,
       status: 'skipped_duplicate',
@@ -100,6 +133,7 @@ export function importFile(db: Database.Database, file: UploadedFile, kind: File
 
   const handler = HANDLERS[kind];
   if (!handler) {
+    console.warn('[import] no handler registered', { fileName: file.fileName, kind });
     return finish({ ...base, status: 'failed', message: `Parser for "${kind}" is not implemented yet.` });
   }
 
@@ -115,8 +149,10 @@ export function importFile(db: Database.Database, file: UploadedFile, kind: File
   });
 
   try {
-    return run();
+    return logResult(run());
   } catch (err) {
-    return finish({ ...base, status: 'failed', message: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[import] file processing failed', { fileName: file.fileName, kind, error: message });
+    return finish({ ...base, status: 'failed', message });
   }
 }

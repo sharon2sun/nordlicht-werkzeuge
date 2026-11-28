@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runMigrations } from '../server/scripts/migrate';
 import {
   confirmManualReconciliation,
@@ -14,7 +14,10 @@ import {
 
 describe('reconciliation', () => {
   let db: Database.Database;
-  afterEach(() => db?.close());
+  afterEach(() => {
+    db?.close();
+    vi.restoreAllMocks();
+  });
 
   const openTestDb = () => {
     db = new Database(':memory:');
@@ -171,6 +174,31 @@ describe('reconciliation', () => {
 
     runReconciliation(db);
     expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 1 });
+  });
+
+  it('logs newly created matches separately from an already-reconciled rerun', () => {
+    openTestDb();
+    addInvoice('INV-LOG', 'K1', 10000);
+    addTransaction('TX-LOG', 10000, { reference: 'Payment INV-LOG' });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    runReconciliation(db);
+    expect(info).toHaveBeenCalledWith('[reconcile] new matches created', expect.objectContaining({
+      candidateTransactionCount: 1,
+      candidateInvoiceCount: 1,
+      newMatchPairs: 1,
+      matchedByMethod: { reference: 1, iban: 0, heuristic: 0 },
+      matchedPairsAfterRun: 1,
+    }));
+
+    info.mockClear();
+    runReconciliation(db);
+    expect(info).toHaveBeenCalledWith('[reconcile] skipped; records are already reconciled', expect.objectContaining({
+      candidateTransactionCount: 0,
+      candidateInvoiceCount: 0,
+      newMatchPairs: 0,
+      matchedPairsAfterRun: 1,
+    }));
   });
 
   it('reports a referenced invoice number missing from the database instead of an IBAN ambiguity', () => {

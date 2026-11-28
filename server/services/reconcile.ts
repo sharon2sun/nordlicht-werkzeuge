@@ -366,6 +366,7 @@ function resolveEurAmount(db: Database.Database, transaction: TransactionCandida
 }
 
 export function runReconciliation(db: Database.Database): ReconcileDashboard {
+  console.info('[reconcile] run requested');
   const run = db.transaction(() => {
     db.prepare(
       `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL
@@ -410,6 +411,7 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
       `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
        VALUES (?, ?, ?, 'matched', ?)`,
     );
+    const matchedByMethod = { reference: 0, iban: 0, heuristic: 0 };
     const setInvoiceSuccess = db.prepare(
       `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL WHERE invoice_no=?`,
     );
@@ -418,6 +420,7 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
     );
     const confirm = (transaction: CandidateWithEur, invoice: InvoiceCandidate, method: 'reference' | 'iban' | 'heuristic', explanation: string) => {
       insertMatch.run(transaction.tx_id, invoice.invoice_no, method, explanation);
+      matchedByMethod[method] += 1;
       setInvoiceSuccess.run(invoice.invoice_no);
       setTransactionSuccess.run(transaction.tx_id);
       unassignedTransactions.delete(transaction.tx_id);
@@ -525,9 +528,45 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
       setInvoiceError.run('No confident bank transaction match was found.', invoice.invoice_no);
     }
 
+    return {
+      candidateTransactionCount: txCandidates.length,
+      candidateInvoiceCount: invoices.length,
+      matchedByMethod,
+    };
   });
-  run();
-  return getReconcileDashboard(db);
+  try {
+    const runResult = run();
+    const result = getReconcileDashboard(db);
+    const newMatchPairs = Object.values(runResult.matchedByMethod).reduce((total, count) => total + count, 0);
+    const logDetails = {
+      candidateTransactionCount: runResult.candidateTransactionCount,
+      candidateInvoiceCount: runResult.candidateInvoiceCount,
+      newMatchPairs,
+      matchedByMethod: runResult.matchedByMethod,
+      matchedPairsAfterRun: result.summary.matchedReconciliations,
+      unmatchedTransactionsAfterRun: result.summary.unmatchedTransactions,
+      unpaidInvoicesAfterRun: result.summary.unpaidInvoices,
+    };
+    if (newMatchPairs > 0) {
+      console.info('[reconcile] new matches created', logDetails);
+    } else if (
+      runResult.candidateTransactionCount === 0
+      && runResult.candidateInvoiceCount === 0
+      && result.summary.matchedReconciliations > 0
+    ) {
+      console.info('[reconcile] skipped; records are already reconciled', logDetails);
+    } else if (runResult.candidateTransactionCount === 0 && runResult.candidateInvoiceCount === 0) {
+      console.info('[reconcile] nothing to reconcile', logDetails);
+    } else {
+      console.info('[reconcile] no new matches found', logDetails);
+    }
+    return result;
+  } catch (error) {
+    console.error('[reconcile] run failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
 }
 
 export class ReconcileRequestError extends Error {
@@ -541,7 +580,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function confirmManualReconciliation(db: Database.Database, input: unknown): ReconcileDashboard {
+function confirmManualReconciliationImpl(db: Database.Database, input: unknown): ReconcileDashboard {
   if (!isRecord(input)) throw new ReconcileRequestError('A confirmation payload is required.');
 
   const rawTxIds = input.txIds;
@@ -630,4 +669,32 @@ export function confirmManualReconciliation(db: Database.Database, input: unknow
 
   confirm();
   return getReconcileDashboard(db);
+}
+
+export function confirmManualReconciliation(db: Database.Database, input: unknown): ReconcileDashboard {
+  const transactionCount = isRecord(input) && Array.isArray(input.txIds) ? input.txIds.length : null;
+  const invoiceCount = isRecord(input) && Array.isArray(input.invoiceNos) ? input.invoiceNos.length : null;
+  console.info('[reconcile] manual confirmation started', { transactionCount, invoiceCount });
+
+  try {
+    const result = confirmManualReconciliationImpl(db, input);
+    console.info('[reconcile] manual confirmation completed', {
+      transactionsConfirmed: transactionCount,
+      invoiceCount,
+      reconciliationPairsCreated: transactionCount !== null && invoiceCount !== null
+        ? transactionCount * invoiceCount
+        : null,
+      matchedTransactionsAfterConfirmation: result.summary.matched,
+    });
+    return result;
+  } catch (error) {
+    const log = error instanceof ReconcileRequestError ? console.warn : console.error;
+    log('[reconcile] manual confirmation failed', {
+      transactionCount,
+      invoiceCount,
+      statusCode: error instanceof ReconcileRequestError ? error.statusCode : undefined,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
 }
