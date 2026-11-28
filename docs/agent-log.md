@@ -51,7 +51,9 @@
 **Input to Agent:** Decide the project framework stack (UI, backend, database) and initialize the project skeleton. Constraints: Node.js 22, TypeScript, zero external dependencies for the reviewer, three pages only (Import / Reconcile / Data).
 
 **Agent Output:**
-- Stack decision: Express + TypeScript backend, Vite + React + Tailwind + shadcn/ui frontend, SQLite via better-sqlite3
+- Initial stack decision: Express + TypeScript backend, Vite + React + Tailwind + shadcn/ui frontend
+- Database implementation considered: synchronous `better-sqlite3` exposed database calls directly on the Node event loop
+- Final implementation: asynchronous `sqlite` wrapper with the `sqlite3` driver for production and in-memory Vitest tests
 - Project scaffold: `server/` (db.ts, index.ts, routes.ts, parsers/, services/, migrations/, scripts/) and `client/` (pages/Import.tsx, pages/Reconcile.tsx, pages/Data.tsx)
 - Database schema: 7 tables with source_file/source_row audit columns on every data table
 - Configuration files: package.json, .env.example, .gitignore, README.md

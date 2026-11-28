@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type Database from 'better-sqlite3';
+import type { DbClient } from '../database';
 
 const MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
 
@@ -9,19 +9,25 @@ const MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
  * user_version tracks the schema level, so no extra bookkeeping table is needed
  * (the case study fixes the schema at exactly 7 tables).
  */
-export function runMigrations(db: Database.Database): number[] {
+export async function runMigrations(db: DbClient): Promise<number[]> {
   const applied: number[] = [];
-  const current = db.pragma('user_version', { simple: true }) as number;
+  const currentRow = await db.get<{ user_version: number }>('PRAGMA user_version');
+  const current = currentRow?.user_version ?? 0;
   const files = fs.readdirSync(MIGRATIONS_DIR).filter((f) => /^\d+_.+\.sql$/.test(f)).sort();
 
   for (const file of files) {
     const version = parseInt(file.split('_')[0], 10);
     if (version <= current) continue;
     const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
-    db.transaction(() => {
-      db.exec(sql);
-      db.pragma(`user_version = ${version}`);
-    })();
+    await db.exec('BEGIN IMMEDIATE');
+    try {
+      await db.exec(sql);
+      await db.exec(`PRAGMA user_version = ${version}`);
+      await db.exec('COMMIT');
+    } catch (error) {
+      await db.exec('ROLLBACK');
+      throw error;
+    }
     applied.push(version);
   }
   return applied;
@@ -29,7 +35,16 @@ export function runMigrations(db: Database.Database): number[] {
 
 // `npm run migrate` entry point
 if (require.main === module) {
-  const { openDb } = require('../db') as typeof import('../db');
-  openDb(); // opening applies pending migrations
-  console.log('Schema is up to date.');
+  void (async () => {
+    const { openDb } = await import('../db');
+    const db = await openDb();
+    try {
+      console.log('Schema is up to date.');
+    } finally {
+      await db.close();
+    }
+  })().catch((error: unknown) => {
+    console.error('Migration failed.', error);
+    process.exitCode = 1;
+  });
 }

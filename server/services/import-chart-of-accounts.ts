@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3';
+import type { DbClient } from '../database';
 import { readCsv } from '../parsers/csv-de';
 import { parseAccountRow } from '../parsers/chart-of-accounts';
 import type { RowError } from '../types';
@@ -8,7 +8,7 @@ import type { HandlerOutput, UploadedFile } from './import';
  * Imports a chart-of-accounts CSV. Rows are keyed by account number; existing keys
  * are skipped regardless of their incoming values.
  */
-export function importChartOfAccounts(db: Database.Database, file: UploadedFile, runId: number): HandlerOutput {
+export async function importChartOfAccounts(db: DbClient, file: UploadedFile, runId: number): Promise<HandlerOutput> {
   const table = readCsv(file.buffer);
   const errors: RowError[] = [];
   const add = (row: number, field: string, message: string, rawValue: string | null) =>
@@ -16,16 +16,6 @@ export function importChartOfAccounts(db: Database.Database, file: UploadedFile,
 
   for (const p of table.problems) add(p.line, '(row)', p.message, null);
 
-  const find = db.prepare('SELECT name, account_type AS accountType FROM accounts WHERE account_no = ?');
-  const insert = db.prepare(
-    `INSERT INTO accounts (account_no, name, account_type, import_run_id, source_file, source_row)
-     VALUES (@accountNo, @name, @accountType, @runId, @sourceFile, @sourceRow)`,
-  );
-  const update = db.prepare(
-    `UPDATE accounts SET name=@name, account_type=@accountType, import_run_id=@runId,
-            source_file=@sourceFile, source_row=@sourceRow
-     WHERE account_no=@accountNo`,
-  );
   const firstSeen = new Map<string, number>();
   let inserted = 0;
   let updated = 0;
@@ -52,12 +42,24 @@ export function importChartOfAccounts(db: Database.Database, file: UploadedFile,
     firstSeen.set(record.accountNo, row.line);
 
     const params = { ...record, runId, sourceFile: file.fileName, sourceRow: row.line };
-    const existing = find.get(record.accountNo) as { name: string; accountType: string | null } | undefined;
+    const existing = await db.get<{ name: string; accountType: string | null }>(
+      'SELECT name, account_type AS accountType FROM accounts WHERE account_no = ?',
+      record.accountNo,
+    );
     if (!existing) {
-      insert.run(params);
+      await db.run(
+        `INSERT INTO accounts (account_no, name, account_type, import_run_id, source_file, source_row)
+         VALUES (@accountNo, @name, @accountType, @runId, @sourceFile, @sourceRow)`,
+        params,
+      );
       inserted++;
     } else {
-      update.run(params);
+      await db.run(
+        `UPDATE accounts SET name=@name, account_type=@accountType, import_run_id=@runId,
+                source_file=@sourceFile, source_row=@sourceRow
+         WHERE account_no=@accountNo`,
+        params,
+      );
       updated++;
     }
   }

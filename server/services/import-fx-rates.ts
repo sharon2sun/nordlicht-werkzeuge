@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3';
+import type { DbClient } from '../database';
 import { readCsv } from '../parsers/csv-de';
 import { parseFxRateRow } from '../parsers/fx-rates';
 import type { RowError } from '../types';
@@ -8,7 +8,7 @@ import type { HandlerOutput, UploadedFile } from './import';
  * Imports daily FX rates keyed by date and currency. Existing keys are skipped
  * regardless of their incoming values.
  */
-export function importFxRates(db: Database.Database, file: UploadedFile, runId: number): HandlerOutput {
+export async function importFxRates(db: DbClient, file: UploadedFile, runId: number): Promise<HandlerOutput> {
   const table = readCsv(file.buffer);
   const errors: RowError[] = [];
   const add = (row: number, field: string, message: string, rawValue: string | null) =>
@@ -16,15 +16,6 @@ export function importFxRates(db: Database.Database, file: UploadedFile, runId: 
 
   for (const p of table.problems) add(p.line, '(row)', p.message, null);
 
-  const find = db.prepare('SELECT rate FROM fx_rates WHERE rate_date = ? AND currency = ?');
-  const insert = db.prepare(
-    `INSERT INTO fx_rates (rate_date, currency, rate, import_run_id, source_file, source_row)
-     VALUES (@rateDate, @currency, @rate, @runId, @sourceFile, @sourceRow)`,
-  );
-  const update = db.prepare(
-    `UPDATE fx_rates SET rate=@rate, import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
-     WHERE rate_date=@rateDate AND currency=@currency`,
-  );
   const firstSeen = new Map<string, number>();
   let inserted = 0;
   let updated = 0;
@@ -52,12 +43,24 @@ export function importFxRates(db: Database.Database, file: UploadedFile, runId: 
     firstSeen.set(key, row.line);
 
     const params = { ...record, runId, sourceFile: file.fileName, sourceRow: row.line };
-    const existing = find.get(record.rateDate, record.currency) as { rate: number } | undefined;
+    const existing = await db.get<{ rate: number }>(
+      'SELECT rate FROM fx_rates WHERE rate_date = ? AND currency = ?',
+      record.rateDate,
+      record.currency,
+    );
     if (!existing) {
-      insert.run(params);
+      await db.run(
+        `INSERT INTO fx_rates (rate_date, currency, rate, import_run_id, source_file, source_row)
+         VALUES (@rateDate, @currency, @rate, @runId, @sourceFile, @sourceRow)`,
+        params,
+      );
       inserted++;
     } else {
-      update.run(params);
+      await db.run(
+        `UPDATE fx_rates SET rate=@rate, import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
+         WHERE rate_date=@rateDate AND currency=@currency`,
+        params,
+      );
       updated++;
     }
   }

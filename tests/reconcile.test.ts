@@ -1,6 +1,5 @@
-import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runMigrations } from '../server/scripts/migrate';
+import { openTestDb as openAsyncTestDb, type TestDatabase } from './async-db';
 import {
   confirmManualReconciliation,
   getMatchedReconciliationDetails,
@@ -13,40 +12,38 @@ import {
 } from '../server/services/reconcile';
 
 describe('reconciliation', () => {
-  let db: Database.Database;
-  afterEach(() => {
-    db?.close();
+  let db: TestDatabase;
+  afterEach(async () => {
+    await db?.close();
     vi.restoreAllMocks();
   });
 
-  const openTestDb = () => {
-    db = new Database(':memory:');
-    db.pragma('foreign_keys = ON');
-    runMigrations(db);
-    db.prepare(
+  const openTestDb = async () => {
+    db = await openAsyncTestDb();
+    await db.run(
       `INSERT INTO import_runs (file_name, file_sha256, status)
        VALUES ('seed', 'seed', 'imported')`,
-    ).run();
+    );
   };
 
-  const addPartner = (partnerNo: string, iban: string | null = null) =>
-    db.prepare(
+  const addPartner = async (partnerNo: string, iban: string | null = null) =>
+    await db.run(
       `INSERT INTO partners (partner_no, partner_type, name, iban, import_run_id, source_file, source_row)
        VALUES (?, 'customer', ?, ?, 1, 'partners.csv', 2)`,
-    ).run(partnerNo, partnerNo, iban);
+      partnerNo, partnerNo, iban,
+    );
 
-  const addInvoice = (
+  const addInvoice = async (
     invoiceNo: string,
     partnerNo: string,
     grossCents: number,
     options: { invoiceDate?: string; dueDate?: string | null; currency?: string } = {},
   ) =>
-    db.prepare(
+    await db.run(
       `INSERT INTO invoices (
          invoice_no, partner_no, doc_type, invoice_date, due_date, currency,
          net_cents, vat_cents, gross_cents, status, import_run_id, source_file, source_row
        ) VALUES (?, ?, 'invoice', ?, ?, ?, ?, 0, ?, 'open', 1, 'invoices.csv', 2)`,
-    ).run(
       invoiceNo,
       partnerNo,
       options.invoiceDate ?? '2026-01-01',
@@ -56,17 +53,16 @@ describe('reconciliation', () => {
       grossCents,
     );
 
-  const addTransaction = (
+  const addTransaction = async (
     txId: string,
     amountCents: number,
     options: { bookingDate?: string; currency?: string; iban?: string | null; reference?: string | null } = {},
   ) =>
-    db.prepare(
+    await db.run(
       `INSERT INTO bank_transactions (
          tx_id, booking_date, amount_cents, currency, counterparty_iban, reference,
          import_run_id, source_file, source_row
        ) VALUES (?, ?, ?, ?, ?, ?, 1, 'bank.json', 1)`,
-    ).run(
       txId,
       options.bookingDate ?? '2026-01-01',
       amountCents,
@@ -75,21 +71,21 @@ describe('reconciliation', () => {
       options.reference ?? null,
     );
 
-  it('reports row counts for all five data sources', () => {
-    openTestDb();
-    addPartner('K1');
-    db.prepare(
+  it('reports row counts for all five data sources', async () => {
+    await openTestDb();
+    await addPartner('K1');
+    await db.run(
       `INSERT INTO accounts (account_no, name, account_type, import_run_id, source_file, source_row)
        VALUES ('00120', 'Cash', 'asset', 1, 'accounts.csv', 2)`,
-    ).run();
-    db.prepare(
+    );
+    await db.run(
       `INSERT INTO fx_rates (rate_date, currency, rate, import_run_id, source_file, source_row)
        VALUES ('2026-01-02', 'USD', 1.0321, 1, 'rates.csv', 2)`,
-    ).run();
-    addInvoice('INV-1', 'K1', 10000);
-    addTransaction('TX-1', 10000);
+    );
+    await addInvoice('INV-1', 'K1', 10000);
+    await addTransaction('TX-1', 10000);
 
-    expect(getReconcileDashboard(db).summary).toMatchObject({
+    expect((await getReconcileDashboard(db)).summary).toMatchObject({
       partners: 1,
       accounts: 1,
       fxRates: 1,
@@ -98,72 +94,70 @@ describe('reconciliation', () => {
     });
   });
 
-  it('searches matched reconciliations by partial invoice or transaction ID, including comma-separated terms', () => {
-    openTestDb();
-    addInvoice('INV-ALPHA-123', 'K1', 10000);
-    addInvoice('INV-BETA-456', 'K1', 20000);
-    addTransaction('TX-FIRST-123', 10000);
-    addTransaction('TX-SECOND-456', 20000);
-    const insertMatch = db.prepare(
-      `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
-       VALUES (?, ?, 'manual', 'matched', 'test match')`,
-    );
-    insertMatch.run('TX-FIRST-123', 'INV-ALPHA-123');
-    insertMatch.run('TX-SECOND-456', 'INV-BETA-456');
+  it('searches matched reconciliations by partial invoice or transaction ID, including comma-separated terms', async () => {
+    await openTestDb();
+    await addInvoice('INV-ALPHA-123', 'K1', 10000);
+    await addInvoice('INV-BETA-456', 'K1', 20000);
+    await addTransaction('TX-FIRST-123', 10000);
+    await addTransaction('TX-SECOND-456', 20000);
+    const insertMatchSql = `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
+       VALUES (?, ?, 'manual', 'matched', 'test match')`;
+    await db.run(insertMatchSql, 'TX-FIRST-123', 'INV-ALPHA-123');
+    await db.run(insertMatchSql, 'TX-SECOND-456', 'INV-BETA-456');
 
-    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc', 'alpha').rows.map((row) => row.invoiceNo))
+    expect((await getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc', 'alpha')).rows.map((row) => row.invoiceNo))
       .toEqual(['INV-ALPHA-123']);
-    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc', 'tx-second').rows.map((row) => row.txId))
+    expect((await getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc', 'tx-second')).rows.map((row) => row.txId))
       .toEqual(['TX-SECOND-456']);
-    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc', 'first, BETA').rows.map((row) => row.id))
+    expect((await getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc', 'first, BETA')).rows.map((row) => row.id))
       .toHaveLength(2);
   });
 
-  it('filters manual-match candidates by case-insensitive partial primary key', () => {
-    openTestDb();
-    addInvoice('INV-ABC-123', 'K1', 10000);
-    addInvoice('INV-XYZ-456', 'K1', 10000);
-    addTransaction('TX-ABC-123', 10000);
-    addTransaction('TX-XYZ-456', 10000);
+  it('filters manual-match candidates by case-insensitive partial primary key', async () => {
+    await openTestDb();
+    await addInvoice('INV-ABC-123', 'K1', 10000);
+    await addInvoice('INV-XYZ-456', 'K1', 10000);
+    await addTransaction('TX-ABC-123', 10000);
+    await addTransaction('TX-XYZ-456', 10000);
 
-    const invoices = getUnpaidInvoicesPage(db, 1, 'invoiceDate', 'desc', false, 'abc');
+    const invoices = await getUnpaidInvoicesPage(db, 1, 'invoiceDate', 'desc', false, 'abc');
     expect(invoices.total).toBe(1);
     expect(invoices.rows.map((invoice) => invoice.invoiceNo)).toEqual(['INV-ABC-123']);
 
-    const transactions = getUnmatchedTransactionsPage(db, 1, 'desc', 'abc');
+    const transactions = await getUnmatchedTransactionsPage(db, 1, 'desc', 'abc');
     expect(transactions.total).toBe(1);
     expect(transactions.rows.map((transaction) => transaction.txId)).toEqual(['TX-ABC-123']);
 
-    const multipleInvoices = getUnpaidInvoicesPage(db, 1, 'invoiceDate', 'desc', false, 'abc, xyz');
+    const multipleInvoices = await getUnpaidInvoicesPage(db, 1, 'invoiceDate', 'desc', false, 'abc, xyz');
     expect(multipleInvoices.total).toBe(2);
     expect(multipleInvoices.rows.map((invoice) => invoice.invoiceNo).sort()).toEqual(['INV-ABC-123', 'INV-XYZ-456']);
 
-    const multipleTransactions = getUnmatchedTransactionsPage(db, 1, 'desc', 'abc, xyz');
+    const multipleTransactions = await getUnmatchedTransactionsPage(db, 1, 'desc', 'abc, xyz');
     expect(multipleTransactions.total).toBe(2);
     expect(multipleTransactions.rows.map((transaction) => transaction.txId).sort()).toEqual(['TX-ABC-123', 'TX-XYZ-456']);
   });
 
-  it('includes invoice and IBAN-matched partner details in manual-match candidates', () => {
-    openTestDb();
-    addPartner('K1', 'DE89370400440532013000');
-    db.prepare(`UPDATE partners SET vat_id='DE123456789', city='Berlin' WHERE partner_no='K1'`).run();
-    addInvoice('INV-DETAILS', 'K1', 10000);
-    db.prepare(`UPDATE invoices SET doc_type='credit_note', description='Credit for returned goods', status='corrected'`).run();
-    addTransaction('TX-DETAILS', 10000, { iban: 'DE89370400440532013000' });
+  it('includes invoice and IBAN-matched partner details in manual-match candidates', async () => {
+    await openTestDb();
+    await addPartner('K1', 'DE89370400440532013000');
+    await db.run(`UPDATE partners SET vat_id='DE123456789', city='Berlin' WHERE partner_no='K1'`);
+    await addInvoice('INV-DETAILS', 'K1', 10000);
+    await db.run(`UPDATE invoices SET doc_type='credit_note', description='Credit for returned goods', status='corrected'`);
+    await addTransaction('TX-DETAILS', 10000, { iban: 'DE89370400440532013000' });
 
-    expect(getUnpaidInvoicesPage(db, 1, 'invoiceDate', 'desc').rows[0]).toMatchObject({
+    expect((await getUnpaidInvoicesPage(db, 1, 'invoiceDate', 'desc')).rows[0]).toMatchObject({
       docType: 'credit_note',
       description: 'Credit for returned goods',
       status: 'corrected',
     });
-    expect(getUnmatchedTransactionsPage(db, 1, 'desc').rows[0]).toMatchObject({
+    expect((await getUnmatchedTransactionsPage(db, 1, 'desc')).rows[0]).toMatchObject({
       counterpartyType: 'customer',
       vatId: 'DE123456789',
       city: 'Berlin',
     });
 
-    addPartner('K2', 'DE89370400440532013000');
-    const ambiguousPartner = getUnmatchedTransactionsPage(db, 1, 'desc');
+    await addPartner('K2', 'DE89370400440532013000');
+    const ambiguousPartner = await getUnmatchedTransactionsPage(db, 1, 'desc');
     expect(ambiguousPartner.rows).toHaveLength(1);
     expect(ambiguousPartner.rows[0]).toMatchObject({
       counterpartyType: null,
@@ -172,38 +166,36 @@ describe('reconciliation', () => {
     });
   });
 
-  it('matches an exact invoice reference and does not recreate successful matches', () => {
-    openTestDb();
-    addPartner('K1', 'DE89370400440532013000');
-    addInvoice('INV-2026-001', 'K1', 10000);
-    addTransaction('TX-1', 11000, { reference: 'Payment for INV-2026-001' });
+  it('matches an exact invoice reference and does not recreate successful matches', async () => {
+    await openTestDb();
+    await addPartner('K1', 'DE89370400440532013000');
+    await addInvoice('INV-2026-001', 'K1', 10000);
+    await addTransaction('TX-1', 11000, { reference: 'Payment for INV-2026-001' });
 
-    const firstRun = runReconciliation(db);
+    const firstRun = await runReconciliation(db);
     expect(firstRun.summary).toMatchObject({
       bankTransactions: 1,
       invoices: 1,
       matched: 1,
     });
-    expect(db.prepare('SELECT tx_id, invoice_no, method, status FROM reconciliations').get()).toEqual({
+    expect(await db.get('SELECT tx_id, invoice_no, method, status FROM reconciliations')).toEqual({
       tx_id: 'TX-1',
       invoice_no: 'INV-2026-001',
       method: 'reference',
       status: 'matched',
     });
-    expect(db.prepare('SELECT reconcile_status FROM invoices').get()).toEqual({ reconcile_status: 'success' });
-    expect(db.prepare('SELECT reconcile_status FROM bank_transactions').get()).toEqual({ reconcile_status: 'success' });
-
-    runReconciliation(db);
-    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 1 });
+    expect(await db.get('SELECT reconcile_status FROM invoices')).toEqual({ reconcile_status: 'success' });
+    expect(await db.get('SELECT reconcile_status FROM bank_transactions')).toEqual({ reconcile_status: 'success' });
+    await runReconciliation(db);
+    expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 1 });
   });
 
-  it('logs newly created matches separately from an already-reconciled rerun', () => {
-    openTestDb();
-    addInvoice('INV-LOG', 'K1', 10000);
-    addTransaction('TX-LOG', 10000, { reference: 'Payment INV-LOG' });
+  it('logs newly created matches separately from an already-reconciled rerun', async () => {
+    await openTestDb();
+    await addInvoice('INV-LOG', 'K1', 10000);
+    await addTransaction('TX-LOG', 10000, { reference: 'Payment INV-LOG' });
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
-
-    runReconciliation(db);
+    await runReconciliation(db);
     expect(info).toHaveBeenCalledWith('[reconcile] new matches created', expect.objectContaining({
       candidateTransactionCount: 1,
       candidateInvoiceCount: 1,
@@ -213,7 +205,7 @@ describe('reconciliation', () => {
     }));
 
     info.mockClear();
-    runReconciliation(db);
+    await runReconciliation(db);
     expect(info).toHaveBeenCalledWith('[reconcile] skipped; records are already reconciled', expect.objectContaining({
       candidateTransactionCount: 0,
       candidateInvoiceCount: 0,
@@ -222,135 +214,130 @@ describe('reconciliation', () => {
     }));
   });
 
-  it('reports a referenced invoice number missing from the database instead of an IBAN ambiguity', () => {
-    openTestDb();
-    addPartner('K1', 'DE89370400440532013000');
-    addInvoice('RE-2026-00001', 'K1', 4000);
-    addInvoice('RE-2026-00002', 'K1', 6000);
-    addTransaction('TX-1', 5000, {
+  it('reports a referenced invoice number missing from the database instead of an IBAN ambiguity', async () => {
+    await openTestDb();
+    await addPartner('K1', 'DE89370400440532013000');
+    await addInvoice('RE-2026-00001', 'K1', 4000);
+    await addInvoice('RE-2026-00002', 'K1', 6000);
+    await addTransaction('TX-1', 5000, {
       iban: 'DE89370400440532013000',
       reference: 'Payment RE-2026-99999',
     });
+    await runReconciliation(db);
 
-    runReconciliation(db);
-
-    expect(db.prepare('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?').get('TX-1')).toEqual({
+    expect(await db.get('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?', 'TX-1')).toEqual({
       reconcile_status: 'error',
       reconcile_reason: 'Invoice number RE-2026-99999 in the bank reference was not found in the system.',
     });
-    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
+    expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
   });
 
-  it('matches a punctuation variant of a stored invoice number by reference', () => {
-    openTestDb();
-    addPartner('K1');
-    addInvoice('RE-2026-00001', 'K1', 4000);
-    addTransaction('TX-1', 5000, { reference: 'Payment RE2026-00001' });
+  it('matches a punctuation variant of a stored invoice number by reference', async () => {
+    await openTestDb();
+    await addPartner('K1');
+    await addInvoice('RE-2026-00001', 'K1', 4000);
+    await addTransaction('TX-1', 5000, { reference: 'Payment RE2026-00001' });
+    await runReconciliation(db);
 
-    runReconciliation(db);
-
-    expect(db.prepare('SELECT invoice_no, method FROM reconciliations WHERE tx_id=?').get('TX-1')).toEqual({
+    expect(await db.get('SELECT invoice_no, method FROM reconciliations WHERE tx_id=?', 'TX-1')).toEqual({
       invoice_no: 'RE-2026-00001',
       method: 'reference',
     });
   });
 
-  it('matches every referenced invoice when their combined amount equals the transaction', () => {
-    openTestDb();
-    addInvoice('INV-1', 'K1', 4000);
-    addInvoice('INV-2', 'K1', 6000);
-    addTransaction('TX-1', 10000, { reference: 'Payment INV-1 and INV-2' });
+  it('matches every referenced invoice when their combined amount equals the transaction', async () => {
+    await openTestDb();
+    await addInvoice('INV-1', 'K1', 4000);
+    await addInvoice('INV-2', 'K1', 6000);
+    await addTransaction('TX-1', 10000, { reference: 'Payment INV-1 and INV-2' });
 
-    const overview = runReconciliation(db);
+    const overview = await runReconciliation(db);
 
     expect(overview.summary.matched).toBe(1);
-    expect(db.prepare('SELECT invoice_no, method FROM reconciliations ORDER BY invoice_no').all()).toEqual([
+    expect(await db.all('SELECT invoice_no, method FROM reconciliations ORDER BY invoice_no')).toEqual([
       { invoice_no: 'INV-1', method: 'reference' },
       { invoice_no: 'INV-2', method: 'reference' },
     ]);
-    expect(db.prepare('SELECT reconcile_status FROM invoices ORDER BY invoice_no').all()).toEqual([
+    expect(await db.all('SELECT reconcile_status FROM invoices ORDER BY invoice_no')).toEqual([
       { reconcile_status: 'success' },
       { reconcile_status: 'success' },
     ]);
-    expect(db.prepare('SELECT reconcile_status FROM bank_transactions WHERE tx_id=?').get('TX-1')).toEqual({
+    expect(await db.get('SELECT reconcile_status FROM bank_transactions WHERE tx_id=?', 'TX-1')).toEqual({
       reconcile_status: 'success',
     });
   });
 
-  it('flags a referenced one-to-many set when the combined amount does not match', () => {
-    openTestDb();
-    addPartner('K1', 'DE89370400440532013000');
-    addInvoice('INV-1', 'K1', 4000);
-    addInvoice('INV-2', 'K1', 6000);
-    addTransaction('TX-1', 4000, {
+  it('flags a referenced one-to-many set when the combined amount does not match', async () => {
+    await openTestDb();
+    await addPartner('K1', 'DE89370400440532013000');
+    await addInvoice('INV-1', 'K1', 4000);
+    await addInvoice('INV-2', 'K1', 6000);
+    await addTransaction('TX-1', 4000, {
       iban: 'DE89370400440532013000',
       reference: 'Payment INV-1 and INV-2',
     });
+    await runReconciliation(db);
 
-    runReconciliation(db);
-
-    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
-    expect(db.prepare('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?').get('TX-1')).toEqual({
+    expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
+    expect(await db.get('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?', 'TX-1')).toEqual({
       reconcile_status: 'error',
       reconcile_reason: 'The reference lists multiple invoices, but their combined amount or currency does not match the transaction.',
     });
   });
 
-  it('matches by converted EUR amount within three days of the due date', () => {
-    openTestDb();
-    addPartner('K1');
-    addInvoice('INV-2', 'K1', 10000, { dueDate: '2026-01-03' });
-    addTransaction('TX-2', 11000, { bookingDate: '2026-01-06', currency: 'USD' });
-    db.prepare(
-      `INSERT INTO fx_rates (rate_date, currency, rate, import_run_id, source_file, source_row)
-       VALUES ('2026-01-06', 'USD', 1.1, 1, 'rates.csv', 2)`,
-    ).run();
+  it('matches by converted EUR amount within three days of the due date', async () => {
+    await openTestDb();
+    await addPartner('K1');
+    await addInvoice('INV-2', 'K1', 10000, { dueDate: '2026-01-03' });
+    await addTransaction('TX-2', 11000, { bookingDate: '2026-01-06', currency: 'USD' });
+    await db.run(`INSERT INTO fx_rates (rate_date, currency, rate, import_run_id, source_file, source_row)
+       VALUES ('2026-01-06', 'USD', 1.1, 1, 'rates.csv', 2)`);
 
-    const overview = runReconciliation(db);
+    const overview = await runReconciliation(db);
     expect(overview.summary.matched).toBe(1);
-    expect(db.prepare('SELECT method, explanation FROM reconciliations').get()).toEqual({
+    expect(await db.get('SELECT method, explanation FROM reconciliations')).toEqual({
       method: 'heuristic',
       explanation: 'EUR amount matches and booking date is within 3 days of the invoice due date. Daily FX rate for 2026-01-06: 1 EUR = 1.1 USD.',
     });
-    expect(db.prepare('SELECT amount_eur_cents, fx_rate FROM bank_transactions').get()).toEqual({
+    expect(await db.get('SELECT amount_eur_cents, fx_rate FROM bank_transactions')).toEqual({
       amount_eur_cents: 10000,
       fx_rate: 1.1,
     });
   });
 
-  it('marks ambiguous candidates as errors with reasons for manual review', () => {
-    openTestDb();
-    addPartner('K1');
-    addPartner('K2');
-    addInvoice('INV-3', 'K1', 10000, { dueDate: '2026-01-01' });
-    addInvoice('INV-4', 'K2', 10000, { dueDate: '2026-01-02' });
-    addTransaction('TX-3', 10000, { bookingDate: '2026-01-02' });
+  it('marks ambiguous candidates as errors with reasons for manual review', async () => {
+    await openTestDb();
+    await addPartner('K1');
+    await addPartner('K2');
+    await addInvoice('INV-3', 'K1', 10000, { dueDate: '2026-01-01' });
+    await addInvoice('INV-4', 'K2', 10000, { dueDate: '2026-01-02' });
+    await addTransaction('TX-3', 10000, { bookingDate: '2026-01-02' });
 
-    const overview = runReconciliation(db);
+    const overview = await runReconciliation(db);
     expect(overview.summary.matched).toBe(0);
-    expect(getUnmatchedTransactionsPage(db, 1, 'desc').rows[0]).toMatchObject({
+    expect((await getUnmatchedTransactionsPage(db, 1, 'desc')).rows[0]).toMatchObject({
       txId: 'TX-3',
       reconcileStatus: 'error',
       reconcileReason: 'More than one invoice has the same amount within the date window.',
     });
     expect(overview.summary.needsReview).toBe(3);
-    expect(getReconcileDashboard(db).summary.needsReview).toBe(3);
+    expect((await getReconcileDashboard(db)).summary.needsReview).toBe(3);
   });
 
-  it('manually matches one transaction to multiple invoices with the supplied explanation', () => {
-    openTestDb();
-    addPartner('K1');
-    addInvoice('INV-5', 'K1', 4000);
-    addInvoice('INV-6', 'K1', 6000);
-    addTransaction('TX-5', 10000);
+  it('manually matches one transaction to multiple invoices with the supplied explanation', async () => {
+    await openTestDb();
+    await addPartner('K1');
+    await addInvoice('INV-5', 'K1', 4000);
+    await addInvoice('INV-6', 'K1', 6000);
+    await addTransaction('TX-5', 10000);
 
-    const overview = confirmManualReconciliation(db, {
+    const overview = await confirmManualReconciliation(db, {
       txIds: ['TX-5'],
       invoiceNos: ['INV-5', 'INV-6'],
       explanation: 'Payment covers both invoice balances.',
     });
 
-    expect(db.prepare('SELECT tx_id, invoice_no, method, status, explanation FROM reconciliations ORDER BY invoice_no').all()).toEqual([
+    expect(await db.all('SELECT tx_id, invoice_no, method, status, explanation FROM reconciliations ORDER BY invoice_no')).toEqual([
       {
         tx_id: 'TX-5',
         invoice_no: 'INV-5',
@@ -366,14 +353,14 @@ describe('reconciliation', () => {
         explanation: 'Payment covers both invoice balances.',
       },
     ]);
-    expect(db.prepare('SELECT reconcile_status FROM bank_transactions WHERE tx_id=?').get('TX-5')).toEqual({
+    expect(await db.get('SELECT reconcile_status FROM bank_transactions WHERE tx_id=?', 'TX-5')).toEqual({
       reconcile_status: 'success',
     });
-    expect(db.prepare('SELECT reconcile_status FROM invoices ORDER BY invoice_no').all()).toEqual([
+    expect(await db.all('SELECT reconcile_status FROM invoices ORDER BY invoice_no')).toEqual([
       { reconcile_status: 'success' },
       { reconcile_status: 'success' },
     ]);
-    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc').rows).toMatchObject([
+    expect((await getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc')).rows).toMatchObject([
       {
         txId: 'TX-5',
         invoiceNo: 'INV-6',
@@ -391,35 +378,33 @@ describe('reconciliation', () => {
       invoices: 2,
       matched: 1,
     });
-    expect(getReconcileDashboard(db).summary).toMatchObject({
+    expect((await getReconcileDashboard(db)).summary).toMatchObject({
       matched: 1,
       matchedReconciliations: 2,
     });
-    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc').total).toBe(2);
+    expect((await getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc')).total).toBe(2);
 
-    const matchId = (db.prepare(
-      `SELECT id FROM reconciliations WHERE tx_id='TX-5' AND invoice_no='INV-5'`,
-    ).get() as { id: number }).id;
-    const details = getMatchedReconciliationDetails(db, matchId);
+    const matchId = (await db.get(`SELECT id FROM reconciliations WHERE tx_id='TX-5' AND invoice_no='INV-5'`) as { id: number }).id;
+    const details = await getMatchedReconciliationDetails(db, matchId);
     expect(details?.reason).toBe('Payment covers both invoice balances.');
     expect(details?.invoices.map((invoice) => invoice.invoiceNo)).toEqual(['INV-5', 'INV-6']);
     expect(details?.transactions.map((transaction) => transaction.txId)).toEqual(['TX-5']);
   });
 
-  it('manually matches one invoice to multiple transactions', () => {
-    openTestDb();
-    addPartner('K1');
-    addInvoice('INV-8', 'K1', 10000);
-    addTransaction('TX-8A', 4000);
-    addTransaction('TX-8B', 6000);
+  it('manually matches one invoice to multiple transactions', async () => {
+    await openTestDb();
+    await addPartner('K1');
+    await addInvoice('INV-8', 'K1', 10000);
+    await addTransaction('TX-8A', 4000);
+    await addTransaction('TX-8B', 6000);
 
-    const overview = confirmManualReconciliation(db, {
+    const overview = await confirmManualReconciliation(db, {
       txIds: ['TX-8A', 'TX-8B'],
       invoiceNos: ['INV-8'],
       explanation: 'Both transfers together settle the invoice.',
     });
 
-    expect(db.prepare('SELECT tx_id, invoice_no, method, explanation FROM reconciliations ORDER BY tx_id').all()).toEqual([
+    expect(await db.all('SELECT tx_id, invoice_no, method, explanation FROM reconciliations ORDER BY tx_id')).toEqual([
       {
         tx_id: 'TX-8A',
         invoice_no: 'INV-8',
@@ -433,18 +418,16 @@ describe('reconciliation', () => {
         explanation: 'Both transfers together settle the invoice.',
       },
     ]);
-    expect(db.prepare('SELECT reconcile_status FROM bank_transactions ORDER BY tx_id').all()).toEqual([
+    expect(await db.all('SELECT reconcile_status FROM bank_transactions ORDER BY tx_id')).toEqual([
       { reconcile_status: 'success' },
       { reconcile_status: 'success' },
     ]);
-    expect(db.prepare('SELECT reconcile_status FROM invoices WHERE invoice_no=?').get('INV-8')).toEqual({
+    expect(await db.get('SELECT reconcile_status FROM invoices WHERE invoice_no=?', 'INV-8')).toEqual({
       reconcile_status: 'success',
     });
 
-    const matchId = (db.prepare(
-      `SELECT id FROM reconciliations WHERE tx_id='TX-8A' AND invoice_no='INV-8'`,
-    ).get() as { id: number }).id;
-    const details = getMatchedReconciliationDetails(db, matchId);
+    const matchId = (await db.get(`SELECT id FROM reconciliations WHERE tx_id='TX-8A' AND invoice_no='INV-8'`) as { id: number }).id;
+    const details = await getMatchedReconciliationDetails(db, matchId);
     expect(details?.invoices.map((invoice) => invoice.invoiceNo)).toEqual(['INV-8']);
     expect(details?.transactions.map((transaction) => transaction.txId)).toEqual(['TX-8A', 'TX-8B']);
     expect(overview.summary).toMatchObject({
@@ -453,72 +436,70 @@ describe('reconciliation', () => {
     });
   });
 
-  it('requires a non-empty explanation and rejects already matched records', () => {
-    openTestDb();
-    addPartner('K1');
-    addInvoice('INV-7', 'K1', 1000);
-    addTransaction('TX-7', 1000);
+  it('requires a non-empty explanation and rejects already matched records', async () => {
+    await openTestDb();
+    await addPartner('K1');
+    await addInvoice('INV-7', 'K1', 1000);
+    await addTransaction('TX-7', 1000);
 
-    expect(() => confirmManualReconciliation(db, {
+    await expect(confirmManualReconciliation(db, {
       txIds: ['TX-7'],
       invoiceNos: ['INV-7'],
       explanation: '  ',
-    })).toThrow(ReconcileRequestError);
+    })).rejects.toBeInstanceOf(ReconcileRequestError);
 
-    confirmManualReconciliation(db, {
+    await confirmManualReconciliation(db, {
       txIds: ['TX-7'],
       invoiceNos: ['INV-7'],
       explanation: 'Confirmed manually.',
     });
-    expect(() => confirmManualReconciliation(db, {
+    await expect(confirmManualReconciliation(db, {
       txIds: ['TX-7'],
       invoiceNos: ['INV-7'],
       explanation: 'Confirm again.',
-    })).toThrow(ReconcileRequestError);
+    })).rejects.toBeInstanceOf(ReconcileRequestError);
   });
 
-  it('rejects many-to-many manual selections', () => {
-    openTestDb();
-    addPartner('K1');
-    addInvoice('INV-9A', 'K1', 1000);
-    addInvoice('INV-9B', 'K1', 2000);
-    addTransaction('TX-9A', 1000);
-    addTransaction('TX-9B', 2000);
+  it('rejects many-to-many manual selections', async () => {
+    await openTestDb();
+    await addPartner('K1');
+    await addInvoice('INV-9A', 'K1', 1000);
+    await addInvoice('INV-9B', 'K1', 2000);
+    await addTransaction('TX-9A', 1000);
+    await addTransaction('TX-9B', 2000);
 
-    expect(() => confirmManualReconciliation(db, {
+    await expect(confirmManualReconciliation(db, {
       txIds: ['TX-9A', 'TX-9B'],
       invoiceNos: ['INV-9A', 'INV-9B'],
       explanation: 'Ambiguous many-to-many mapping.',
-    })).toThrow(ReconcileRequestError);
-    expect(db.prepare('SELECT COUNT(*) AS count FROM reconciliations').get()).toEqual({ count: 0 });
+    })).rejects.toBeInstanceOf(ReconcileRequestError);
+    expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
   });
 
-  it('paginates all reconciliation lists with database date ordering', () => {
-    openTestDb();
+  it('paginates all reconciliation lists with database date ordering', async () => {
+    await openTestDb();
     for (let index = 0; index <= 100; index++) {
       const date = new Date(Date.UTC(2026, 0, index + 1)).toISOString().slice(0, 10);
       const suffix = String(index).padStart(3, '0');
       const invoiceNo = `INV-${suffix}`;
       const txId = `TX-${suffix}`;
-      addInvoice(invoiceNo, 'K1', 1000, { invoiceDate: date, dueDate: date });
-      addTransaction(txId, 1000, { bookingDate: date });
-      db.prepare(
-        `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
-         VALUES (?, ?, 'manual', 'matched', 'test match')`,
-      ).run(txId, invoiceNo);
+      await addInvoice(invoiceNo, 'K1', 1000, { invoiceDate: date, dueDate: date });
+      await addTransaction(txId, 1000, { bookingDate: date });
+      await db.run(`INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
+         VALUES (?, ?, 'manual', 'matched', 'test match')`, txId, invoiceNo);
     }
 
-    const transactions = getUnmatchedTransactionsPage(db, 1, 'desc');
+    const transactions = await getUnmatchedTransactionsPage(db, 1, 'desc');
     expect(transactions).toMatchObject({ page: 1, pageSize: 100, total: 101 });
     expect(transactions.rows).toHaveLength(100);
     expect(transactions.rows[0].txId).toBe('TX-100');
 
-    const invoices = getUnpaidInvoicesPage(db, 2, 'invoiceDate', 'asc');
+    const invoices = await getUnpaidInvoicesPage(db, 2, 'invoiceDate', 'asc');
     expect(invoices).toMatchObject({ page: 2, pageSize: 100, total: 101 });
     expect(invoices.rows).toHaveLength(1);
     expect(invoices.rows[0].invoiceNo).toBe('INV-100');
 
-    const matches = getMatchedReconciliationsPage(db, 2, 'bookingDate', 'desc');
+    const matches = await getMatchedReconciliationsPage(db, 2, 'bookingDate', 'desc');
     expect(matches).toMatchObject({ page: 2, pageSize: 100, total: 101 });
     expect(matches.rows).toHaveLength(1);
     expect(matches.rows[0].txId).toBe('TX-000');

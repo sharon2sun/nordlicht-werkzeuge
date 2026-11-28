@@ -1,4 +1,5 @@
-import type Database from 'better-sqlite3';
+import type { DbClient } from '../database';
+import { withTransaction } from '../database';
 import type {
   PaginatedRows,
   ReconcileDashboard,
@@ -53,33 +54,49 @@ function pageBounds(total: number, requestedPage: number) {
   return { page, pageSize: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE };
 }
 
-function rowCount(db: Database.Database, sql: string, ...params: unknown[]): number {
-  return Number((db.prepare(sql).get(...params) as { count: number }).count);
+async function rowCount(db: DbClient, sql: string, ...params: unknown[]): Promise<number> {
+  const row = await db.get<{ count: number }>(sql, ...params);
+  if (!row) throw new Error('Database did not return a row count.');
+  return Number(row.count);
 }
 
-export function getReconcileDashboard(db: Database.Database): ReconcileDashboard {
-  const partners = rowCount(db, 'SELECT COUNT(*) AS count FROM partners');
-  const accounts = rowCount(db, 'SELECT COUNT(*) AS count FROM accounts');
-  const fxRates = rowCount(db, 'SELECT COUNT(*) AS count FROM fx_rates');
-  const bankTransactions = rowCount(db, 'SELECT COUNT(*) AS count FROM bank_transactions');
-  const invoices = rowCount(db, 'SELECT COUNT(*) AS count FROM invoices');
-  const matched = rowCount(db, `SELECT COUNT(DISTINCT tx_id) AS count FROM reconciliations WHERE status='matched'`);
-  const matchedReconciliations = rowCount(db, `SELECT COUNT(*) AS count FROM reconciliations WHERE status='matched'`);
-  const unmatchedTransactions = rowCount(
-    db,
-    `SELECT COUNT(*) AS count FROM bank_transactions WHERE reconcile_status IS NOT 'success'`,
-  );
-  const unpaidInvoices = rowCount(
-    db,
-    `SELECT COUNT(*) AS count FROM invoices WHERE reconcile_status IS NOT 'success'`,
-  );
-  const invoiceConflicts = rowCount(db, 'SELECT COUNT(*) AS count FROM invoices WHERE needs_review=TRUE');
-  const weakMatches = rowCount(
-    db,
-    `SELECT
-       (SELECT COUNT(*) FROM invoices WHERE reconcile_status='error') +
-       (SELECT COUNT(*) FROM bank_transactions WHERE reconcile_status='error') AS count`,
-  );
+export async function getReconcileDashboard(db: DbClient): Promise<ReconcileDashboard> {
+  const [
+    partners,
+    accounts,
+    fxRates,
+    bankTransactions,
+    invoices,
+    matched,
+    matchedReconciliations,
+    unmatchedTransactions,
+    unpaidInvoices,
+    invoiceConflicts,
+    weakMatches,
+  ] = await Promise.all([
+    rowCount(db, 'SELECT COUNT(*) AS count FROM partners'),
+    rowCount(db, 'SELECT COUNT(*) AS count FROM accounts'),
+    rowCount(db, 'SELECT COUNT(*) AS count FROM fx_rates'),
+    rowCount(db, 'SELECT COUNT(*) AS count FROM bank_transactions'),
+    rowCount(db, 'SELECT COUNT(*) AS count FROM invoices'),
+    rowCount(db, `SELECT COUNT(DISTINCT tx_id) AS count FROM reconciliations WHERE status='matched'`),
+    rowCount(db, `SELECT COUNT(*) AS count FROM reconciliations WHERE status='matched'`),
+    rowCount(
+      db,
+      `SELECT COUNT(*) AS count FROM bank_transactions WHERE reconcile_status IS NOT 'success'`,
+    ),
+    rowCount(
+      db,
+      `SELECT COUNT(*) AS count FROM invoices WHERE reconcile_status IS NOT 'success'`,
+    ),
+    rowCount(db, 'SELECT COUNT(*) AS count FROM invoices WHERE needs_review=TRUE'),
+    rowCount(
+      db,
+      `SELECT
+         (SELECT COUNT(*) FROM invoices WHERE reconcile_status='error') +
+         (SELECT COUNT(*) FROM bank_transactions WHERE reconcile_status='error') AS count`,
+    ),
+  ]);
 
   return {
     summary: {
@@ -99,22 +116,37 @@ export function getReconcileDashboard(db: Database.Database): ReconcileDashboard
   };
 }
 
-export function getUnmatchedTransactionsPage(
-  db: Database.Database,
+export async function getUnmatchedTransactionsPage(
+  db: DbClient,
   requestedPage: number,
   order: PageOrder,
   search = '',
-): PaginatedRows<UnmatchedTransaction> {
+): Promise<PaginatedRows<UnmatchedTransaction>> {
   const searchTerms = search.split(',').map((term) => term.trim()).filter(Boolean);
   const searchFilter = searchTerms.length > 0
     ? ` AND (${searchTerms.map(() => 'instr(lower(tx.tx_id), lower(?)) > 0').join(' OR ')})`
     : '';
   const where = `tx.reconcile_status IS NOT 'success'${searchFilter}`;
   const params = searchTerms;
-  const total = rowCount(db, `SELECT COUNT(*) AS count FROM bank_transactions tx WHERE ${where}`, ...params);
+  const total = await rowCount(db, `SELECT COUNT(*) AS count FROM bank_transactions tx WHERE ${where}`, ...params);
   const page = pageBounds(total, requestedPage);
   const direction = order === 'asc' ? 'ASC' : 'DESC';
-  const rows = db.prepare(
+  const rows = await db.all<Array<{
+    txId: string;
+    bookingDate: string;
+    amountCents: number;
+    currency: string;
+    counterparty: string | null;
+    iban: string | null;
+    counterpartyType: 'customer' | 'supplier' | null;
+    vatId: string | null;
+    city: string | null;
+    reference: string | null;
+    sourceFile: string;
+    sourceRow: number;
+    reconcileStatus: ReconcileStatus | null;
+    reconcileReason: string | null;
+  }>>(
     `SELECT tx.tx_id AS txId, tx.booking_date AS bookingDate, tx.amount_cents AS amountCents,
             tx.currency, tx.counterparty_name AS counterparty, tx.counterparty_iban AS iban,
             partner.counterpartyType, partner.vatId, partner.city,
@@ -131,22 +163,10 @@ export function getUnmatchedTransactionsPage(
      WHERE ${where}
      ORDER BY tx.booking_date ${direction}, tx.tx_id ${direction}
      LIMIT ? OFFSET ?`,
-  ).all(...params, PAGE_SIZE, page.offset) as Array<{
-    txId: string;
-    bookingDate: string;
-    amountCents: number;
-    currency: string;
-    counterparty: string | null;
-    iban: string | null;
-    counterpartyType: 'customer' | 'supplier' | null;
-    vatId: string | null;
-    city: string | null;
-    reference: string | null;
-    sourceFile: string;
-    sourceRow: number;
-    reconcileStatus: ReconcileStatus | null;
-    reconcileReason: string | null;
-  }>;
+    ...params,
+    PAGE_SIZE,
+    page.offset,
+  );
 
   return {
     rows: rows.map(({ sourceFile, sourceRow, ...row }) => ({ ...row, source: source(sourceFile, sourceRow) })),
@@ -155,14 +175,14 @@ export function getUnmatchedTransactionsPage(
   };
 }
 
-export function getUnpaidInvoicesPage(
-  db: Database.Database,
+export async function getUnpaidInvoicesPage(
+  db: DbClient,
   requestedPage: number,
   sortBy: 'invoiceDate' | 'dueDate',
   order: PageOrder,
   eligibleOnly = false,
   search = '',
-): PaginatedRows<UnpaidInvoice> {
+): Promise<PaginatedRows<UnpaidInvoice>> {
   const searchTerms = search.split(',').map((term) => term.trim()).filter(Boolean);
   const conditions = [
     eligibleOnly
@@ -174,21 +194,11 @@ export function getUnpaidInvoicesPage(
   }
   const where = conditions.join(' AND ');
   const params = searchTerms;
-  const total = rowCount(db, `SELECT COUNT(*) AS count FROM invoices WHERE ${where}`, ...params);
+  const total = await rowCount(db, `SELECT COUNT(*) AS count FROM invoices WHERE ${where}`, ...params);
   const page = pageBounds(total, requestedPage);
   const direction = order === 'asc' ? 'ASC' : 'DESC';
   const dateColumn = sortBy === 'dueDate' ? 'due_date' : 'invoice_date';
-  const rows = db.prepare(
-    `SELECT invoice_no AS invoiceNo, partner_no AS partnerNo, invoice_date AS invoiceDate,
-            due_date AS dueDate, doc_type AS docType, description,
-            gross_cents AS amountCents, currency, status,
-            source_file AS sourceFile, source_row AS sourceRow,
-            reconcile_status AS reconcileStatus, reconcile_reason AS reconcileReason,
-            needs_review = TRUE AS needsReview, review_reason AS reviewReason
-     FROM invoices WHERE ${where}
-     ORDER BY ${dateColumn} IS NULL, ${dateColumn} ${direction}, invoice_no ${direction}
-     LIMIT ? OFFSET ?`,
-  ).all(...params, PAGE_SIZE, page.offset) as Array<{
+  const rows = await db.all<Array<{
     invoiceNo: string;
     partnerNo: string;
     invoiceDate: string;
@@ -204,7 +214,20 @@ export function getUnpaidInvoicesPage(
     reconcileReason: string | null;
     needsReview: 0 | 1;
     reviewReason: string | null;
-  }>;
+  }>>(
+    `SELECT invoice_no AS invoiceNo, partner_no AS partnerNo, invoice_date AS invoiceDate,
+            due_date AS dueDate, doc_type AS docType, description,
+            gross_cents AS amountCents, currency, status,
+            source_file AS sourceFile, source_row AS sourceRow,
+            reconcile_status AS reconcileStatus, reconcile_reason AS reconcileReason,
+            needs_review = TRUE AS needsReview, review_reason AS reviewReason
+     FROM invoices WHERE ${where}
+     ORDER BY ${dateColumn} IS NULL, ${dateColumn} ${direction}, invoice_no ${direction}
+     LIMIT ? OFFSET ?`,
+    ...params,
+    PAGE_SIZE,
+    page.offset,
+  );
 
   return {
     rows: rows.map(({ sourceFile, sourceRow, needsReview, ...row }) => ({
@@ -217,19 +240,19 @@ export function getUnpaidInvoicesPage(
   };
 }
 
-export function getMatchedReconciliationsPage(
-  db: Database.Database,
+export async function getMatchedReconciliationsPage(
+  db: DbClient,
   requestedPage: number,
   sortBy: 'bookingDate' | 'invoiceDate' | 'matchedDate',
   order: PageOrder,
   search = '',
-): PaginatedRows<MatchedReconciliation> {
+): Promise<PaginatedRows<MatchedReconciliation>> {
   const searchTerms = search.split(',').map((term) => term.trim()).filter(Boolean);
   const searchFilter = searchTerms.length > 0
     ? ` AND (${searchTerms.map(() => '(instr(lower(r.invoice_no), lower(?)) > 0 OR instr(lower(r.tx_id), lower(?)) > 0)').join(' OR ')})`
     : '';
   const params = searchTerms.flatMap((term) => [term, term]);
-  const total = rowCount(
+  const total = await rowCount(
     db,
     `SELECT COUNT(*) AS count FROM reconciliations r
      WHERE r.status='matched'${searchFilter}`,
@@ -242,7 +265,7 @@ export function getMatchedReconciliationsPage(
     invoiceDate: 'i.invoice_date',
     matchedDate: 'r.created_at',
   }[sortBy];
-  const rows = db.prepare(
+  const rows = await db.all<MatchedReconciliation[]>(
     `SELECT r.id, r.tx_id AS txId, tx.booking_date AS bookingDate,
             tx.amount_cents AS transactionAmountCents, tx.currency AS transactionCurrency,
             tx.counterparty_name AS counterparty, r.invoice_no AS invoiceNo,
@@ -254,42 +277,49 @@ export function getMatchedReconciliationsPage(
      WHERE r.status='matched'${searchFilter}
      ORDER BY ${dateColumn} ${direction}, r.id ${direction}
      LIMIT ? OFFSET ?`,
-  ).all(...params, PAGE_SIZE, page.offset) as MatchedReconciliation[];
+    ...params,
+    PAGE_SIZE,
+    page.offset,
+  );
 
   return { rows, ...page, total };
 }
 
-export function getMatchedReconciliationDetails(
-  db: Database.Database,
+export async function getMatchedReconciliationDetails(
+  db: DbClient,
   reconciliationId: number,
-): MatchedReconciliationDetails | null {
-  const selectedMatch = db.prepare(
+): Promise<MatchedReconciliationDetails | null> {
+  const selectedMatch = await db.get<{ txId: string; invoiceNo: string; explanation: string }>(
     `SELECT tx_id AS txId, invoice_no AS invoiceNo, explanation
      FROM reconciliations
      WHERE id=? AND status='matched'`,
-  ).get(reconciliationId) as { txId: string; invoiceNo: string; explanation: string } | undefined;
+    reconciliationId,
+  );
   if (!selectedMatch) return null;
 
-  const matches = db.prepare(
+  const matches = await db.all<Array<{ txId: string; invoiceNo: string }>>(
     `SELECT tx_id AS txId, invoice_no AS invoiceNo
      FROM reconciliations
      WHERE status='matched' AND (tx_id=? OR invoice_no=?)`,
-  ).all(selectedMatch.txId, selectedMatch.invoiceNo) as Array<{ txId: string; invoiceNo: string }>;
+    selectedMatch.txId,
+    selectedMatch.invoiceNo,
+  );
   const txIds = [...new Set(matches.map((match) => match.txId))];
   const invoiceNos = [...new Set(matches.map((match) => match.invoiceNo))];
   const txPlaceholders = txIds.map(() => '?').join(', ');
   const invoicePlaceholders = invoiceNos.map(() => '?').join(', ');
 
-  const invoices = db.prepare(
+  const invoices = await db.all<Array<Omit<MatchedInvoiceDetails, 'source'> & { sourceFile: string; sourceRow: number }>>(
     `SELECT invoice_no AS invoiceNo, partner_no AS partnerNo, invoice_date AS invoiceDate,
             due_date AS dueDate, gross_cents AS amountCents, currency, doc_type AS docType,
             status, description, source_file AS sourceFile, source_row AS sourceRow
      FROM invoices
      WHERE invoice_no IN (${invoicePlaceholders})
      ORDER BY invoice_no`,
-  ).all(...invoiceNos) as Array<Omit<MatchedInvoiceDetails, 'source'> & { sourceFile: string; sourceRow: number }>;
+    ...invoiceNos,
+  );
 
-  const transactions = db.prepare(
+  const transactions = await db.all<Array<Omit<MatchedTransactionDetails, 'source'> & { sourceFile: string; sourceRow: number }>>(
     `SELECT tx.tx_id AS txId, tx.booking_date AS bookingDate, tx.value_date AS valueDate,
             tx.amount_cents AS amountCents, tx.currency, tx.counterparty_name AS counterparty,
             partner.counterpartyType, partner.vatId, partner.city, tx.reference,
@@ -305,7 +335,8 @@ export function getMatchedReconciliationDetails(
      ) partner ON partner.iban = tx.counterparty_iban
      WHERE tx.tx_id IN (${txPlaceholders})
      ORDER BY tx.booking_date, tx.tx_id`,
-  ).all(...txIds) as Array<Omit<MatchedTransactionDetails, 'source'> & { sourceFile: string; sourceRow: number }>;
+    ...txIds,
+  );
 
   return {
     reason: selectedMatch.explanation,
@@ -360,10 +391,10 @@ function combinedAmountMatches(
   return transaction.currency === currency && transaction.amount_cents === total;
 }
 
-function resolveEurAmount(
-  db: Database.Database,
+async function resolveEurAmount(
+  db: DbClient,
   transaction: TransactionCandidate,
-): { eurCents: number | null; fxRateUsed: number | null } {
+): Promise<{ eurCents: number | null; fxRateUsed: number | null }> {
   if (transaction.currency === 'EUR') {
     return { eurCents: transaction.amount_cents, fxRateUsed: null };
   }
@@ -374,15 +405,19 @@ function resolveEurAmount(
     return { eurCents: transaction.amount_eur_cents, fxRateUsed: transaction.fx_rate };
   }
 
-  const rate = db.prepare(
+  const rate = await db.get<{ rate: number }>(
     `SELECT rate FROM fx_rates WHERE rate_date=? AND currency='USD'`,
-  ).get(transaction.booking_date) as { rate: number } | undefined;
+    transaction.booking_date,
+  );
   if (!rate) return { eurCents: null, fxRateUsed: null };
 
   const eurCents = Math.round(transaction.amount_cents / rate.rate);
-  db.prepare(
+  await db.run(
     `UPDATE bank_transactions SET amount_eur_cents=?, fx_rate=? WHERE tx_id=?`,
-  ).run(eurCents, rate.rate, transaction.tx_id);
+    eurCents,
+    rate.rate,
+    transaction.tx_id,
+  );
   return { eurCents, fxRateUsed: rate.rate };
 }
 
@@ -394,19 +429,19 @@ function fxRateReason(transaction: CandidateWithEur, invoiceCurrency: string): s
   return `Daily FX rate for ${transaction.booking_date}: ${rate}.`;
 }
 
-export function runReconciliation(db: Database.Database): ReconcileDashboard {
+export async function runReconciliation(db: DbClient): Promise<ReconcileDashboard> {
   console.info('[reconcile] run requested');
-  const run = db.transaction(() => {
-    db.prepare(
+  const run = withTransaction(db, async () => {
+    await db.run(
       `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL
        WHERE invoice_no IN (SELECT invoice_no FROM reconciliations WHERE status='matched')`,
-    ).run();
-    db.prepare(
+    );
+    await db.run(
       `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL
        WHERE tx_id IN (SELECT tx_id FROM reconciliations WHERE status='matched')`,
-    ).run();
+    );
 
-    const invoices = db.prepare(
+    const invoices = await db.all<InvoiceCandidate[]>(
       `SELECT i.invoice_no, i.partner_no, i.invoice_date, i.due_date, i.currency,
               i.gross_cents, p.iban AS partner_iban,
               i.source_file, i.source_row
@@ -414,44 +449,52 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
        WHERE i.reconcile_status IS NOT 'success' AND i.needs_review=FALSE
          AND i.status IN ('open','corrected')
        ORDER BY i.invoice_date, i.invoice_no`,
-    ).all() as InvoiceCandidate[];
-    const knownInvoiceNumbers = db.prepare('SELECT invoice_no FROM invoices').all() as Array<{ invoice_no: string }>;
+    );
+    const knownInvoiceNumbers = await db.all<Array<{ invoice_no: string }>>('SELECT invoice_no FROM invoices');
     const invoiceNumbersByNormalized = new Map<string, string[]>();
     for (const { invoice_no } of knownInvoiceNumbers) {
       const normalized = normalizeInvoiceNumber(invoice_no);
       invoiceNumbersByNormalized.set(normalized, [...(invoiceNumbersByNormalized.get(normalized) ?? []), invoice_no]);
     }
-    const transactions = db.prepare(
+    const transactions = await db.all<TransactionCandidate[]>(
       `SELECT tx_id, booking_date, amount_cents, currency, amount_eur_cents, fx_rate,
               counterparty_name, counterparty_iban, reference, source_file, source_row
        FROM bank_transactions WHERE reconcile_status IS NOT 'success'
        ORDER BY booking_date, tx_id`,
-    ).all() as TransactionCandidate[];
+    );
 
-    const txCandidates: CandidateWithEur[] = transactions.map((transaction) => ({
-      ...transaction,
-      ...resolveEurAmount(db, transaction),
-    }));
+    const txCandidates: CandidateWithEur[] = [];
+    for (const transaction of transactions) {
+      txCandidates.push({ ...transaction, ...await resolveEurAmount(db, transaction) });
+    }
     const availableInvoices = new Map(invoices.map((invoice) => [invoice.invoice_no, invoice]));
     const unassignedTransactions = new Map(txCandidates.map((transaction) => [transaction.tx_id, transaction]));
     const issues = new Map<string, string>();
     const blockedByReference = new Set<string>();
-    const insertMatch = db.prepare(
-      `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
-       VALUES (?, ?, ?, 'matched', ?)`,
-    );
     const matchedByMethod = { reference: 0, iban: 0, heuristic: 0 };
-    const setInvoiceSuccess = db.prepare(
-      `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL WHERE invoice_no=?`,
-    );
-    const setTransactionSuccess = db.prepare(
-      `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL WHERE tx_id=?`,
-    );
-    const confirm = (transaction: CandidateWithEur, invoice: InvoiceCandidate, method: 'reference' | 'iban' | 'heuristic', explanation: string) => {
-      insertMatch.run(transaction.tx_id, invoice.invoice_no, method, explanation);
+    const confirm = async (
+      transaction: CandidateWithEur,
+      invoice: InvoiceCandidate,
+      method: 'reference' | 'iban' | 'heuristic',
+      explanation: string,
+    ) => {
+      await db.run(
+        `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
+         VALUES (?, ?, ?, 'matched', ?)`,
+        transaction.tx_id,
+        invoice.invoice_no,
+        method,
+        explanation,
+      );
       matchedByMethod[method] += 1;
-      setInvoiceSuccess.run(invoice.invoice_no);
-      setTransactionSuccess.run(transaction.tx_id);
+      await db.run(
+        `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL WHERE invoice_no=?`,
+        invoice.invoice_no,
+      );
+      await db.run(
+        `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL WHERE tx_id=?`,
+        transaction.tx_id,
+      );
       unassignedTransactions.delete(transaction.tx_id);
       availableInvoices.delete(invoice.invoice_no);
       issues.delete(transaction.tx_id);
@@ -484,13 +527,13 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
       });
       if (candidates.length === 1) {
         const invoice = candidates[0];
-        confirm(transaction, invoice, 'reference', `Invoice number ${invoice.invoice_no} appears in the bank reference.`);
+        await confirm(transaction, invoice, 'reference', `Invoice number ${invoice.invoice_no} appears in the bank reference.`);
       } else if (candidates.length > 1) {
         if (combinedAmountMatches(transaction, candidates)) {
           const fxReason = fxRateReason(transaction, candidates[0].currency);
           const explanation = `Invoice numbers ${candidates.map((invoice) => invoice.invoice_no).join(', ')} appear in the bank reference and their combined amount matches the transaction.${fxReason ? ` ${fxReason}` : ''}`;
           for (const invoice of candidates) {
-            confirm(transaction, invoice, 'reference', explanation);
+            await confirm(transaction, invoice, 'reference', explanation);
           }
         } else {
           issues.set(transaction.tx_id, 'The reference lists multiple invoices, but their combined amount or currency does not match the transaction.');
@@ -510,7 +553,7 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
       if (selected) {
         const amountIdentifiesInvoice = candidates.length > 1;
         const fxReason = amountIdentifiesInvoice ? fxRateReason(transaction, selected.currency) : '';
-        confirm(
+        await confirm(
           transaction,
           selected,
           'iban',
@@ -532,7 +575,7 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
       if (candidates.length === 1) {
         const invoice = candidates[0];
         const fxReason = fxRateReason(transaction, invoice.currency);
-        confirm(
+        await confirm(
           transaction,
           invoice,
           'heuristic',
@@ -543,22 +586,24 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
       }
     }
 
-    const setTransactionError = db.prepare(
-      `UPDATE bank_transactions SET reconcile_status='error', reconcile_reason=? WHERE tx_id=?`,
-    );
     for (const transaction of unassignedTransactions.values()) {
       const reason = issues.get(transaction.tx_id)
         ?? (transaction.currency === 'USD' && transaction.eurCents === null
           ? `No USD/EUR rate is available for booking date ${transaction.booking_date}; amount/date matching could not be evaluated.`
           : 'No confident invoice match was found by reference, IBAN, or amount/date.');
-      setTransactionError.run(reason, transaction.tx_id);
+      await db.run(
+        `UPDATE bank_transactions SET reconcile_status='error', reconcile_reason=? WHERE tx_id=?`,
+        reason,
+        transaction.tx_id,
+      );
     }
 
-    const setInvoiceError = db.prepare(
-      `UPDATE invoices SET reconcile_status='error', reconcile_reason=? WHERE invoice_no=?`,
-    );
     for (const invoice of availableInvoices.values()) {
-      setInvoiceError.run('No confident bank transaction match was found.', invoice.invoice_no);
+      await db.run(
+        `UPDATE invoices SET reconcile_status='error', reconcile_reason=? WHERE invoice_no=?`,
+        'No confident bank transaction match was found.',
+        invoice.invoice_no,
+      );
     }
 
     return {
@@ -568,8 +613,8 @@ export function runReconciliation(db: Database.Database): ReconcileDashboard {
     };
   });
   try {
-    const runResult = run();
-    const result = getReconcileDashboard(db);
+    const runResult = await run;
+    const result = await getReconcileDashboard(db);
     const newMatchPairs = Object.values(runResult.matchedByMethod).reduce((total, count) => total + count, 0);
     const logDetails = {
       candidateTransactionCount: runResult.candidateTransactionCount,
@@ -613,7 +658,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function confirmManualReconciliationImpl(db: Database.Database, input: unknown): ReconcileDashboard {
+async function confirmManualReconciliationImpl(db: DbClient, input: unknown): Promise<ReconcileDashboard> {
   if (!isRecord(input)) throw new ReconcileRequestError('A confirmation payload is required.');
 
   const rawTxIds = input.txIds;
@@ -645,72 +690,79 @@ function confirmManualReconciliationImpl(db: Database.Database, input: unknown):
   if (!explanation) throw new ReconcileRequestError('Enter an explanation for this manual match.');
   if (explanation.length > 2000) throw new ReconcileRequestError('The explanation must be 2000 characters or fewer.');
 
-  const confirm = db.transaction(() => {
-    const transactionRows = db.prepare(
+  await withTransaction(db, async () => {
+    const transactionRows = await db.all<Array<{ tx_id: string }>>(
       `SELECT tx_id FROM bank_transactions
        WHERE tx_id IN (${txIds.map(() => '?').join(',')})
          AND reconcile_status IS NOT 'success'`,
-    ).all(...txIds) as Array<{ tx_id: string }>;
+      ...txIds,
+    );
     if (transactionRows.length !== txIds.length) {
       throw new ReconcileRequestError('One or more selected transactions are missing or already matched.', 409);
     }
 
-    const invoiceRows = db.prepare(
+    const invoiceRows = await db.all<Array<{ invoice_no: string }>>(
       `SELECT invoice_no FROM invoices
        WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})
          AND reconcile_status IS NOT 'success' AND needs_review=FALSE
          AND status IN ('open','corrected')`,
-    ).all(...invoiceNos) as Array<{ invoice_no: string }>;
+      ...invoiceNos,
+    );
     if (invoiceRows.length !== invoiceNos.length) {
       throw new ReconcileRequestError('One or more selected invoices are missing, conflicted, or already matched.', 409);
     }
 
-    const alreadyMatchedTx = db.prepare(
+    const alreadyMatchedTx = await db.get<{ found: number }>(
       `SELECT 1 FROM reconciliations
        WHERE tx_id IN (${txIds.map(() => '?').join(',')}) AND status='matched' LIMIT 1`,
-    ).get(...txIds);
+      ...txIds,
+    );
     if (alreadyMatchedTx) {
       throw new ReconcileRequestError('A selected bank transaction already has a confirmed match.', 409);
     }
-    const alreadyMatchedInvoice = db.prepare(
+    const alreadyMatchedInvoice = await db.get<{ invoice_no: string }>(
       `SELECT invoice_no FROM reconciliations
        WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})
          AND status='matched' LIMIT 1`,
-    ).get(...invoiceNos);
+      ...invoiceNos,
+    );
     if (alreadyMatchedInvoice) {
       throw new ReconcileRequestError('A selected invoice already has a confirmed match.', 409);
     }
 
-    const insertMatch = db.prepare(
-      `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
-       VALUES (?, ?, 'manual', 'matched', ?)`,
-    );
     for (const txId of txIds) {
       for (const invoiceNo of invoiceNos) {
-        insertMatch.run(txId, invoiceNo, explanation);
+        await db.run(
+          `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
+           VALUES (?, ?, 'manual', 'matched', ?)`,
+          txId,
+          invoiceNo,
+          explanation,
+        );
       }
     }
-    db.prepare(
+    await db.run(
       `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL
        WHERE tx_id IN (${txIds.map(() => '?').join(',')})`,
-    ).run(...txIds);
-    db.prepare(
+      ...txIds,
+    );
+    await db.run(
       `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL
        WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})`,
-    ).run(...invoiceNos);
+      ...invoiceNos,
+    );
   });
 
-  confirm();
   return getReconcileDashboard(db);
 }
 
-export function confirmManualReconciliation(db: Database.Database, input: unknown): ReconcileDashboard {
+export async function confirmManualReconciliation(db: DbClient, input: unknown): Promise<ReconcileDashboard> {
   const transactionCount = isRecord(input) && Array.isArray(input.txIds) ? input.txIds.length : null;
   const invoiceCount = isRecord(input) && Array.isArray(input.invoiceNos) ? input.invoiceNos.length : null;
   console.info('[reconcile] manual confirmation started', { transactionCount, invoiceCount });
 
   try {
-    const result = confirmManualReconciliationImpl(db, input);
+    const result = await confirmManualReconciliationImpl(db, input);
     console.info('[reconcile] manual confirmation completed', {
       transactionsConfirmed: transactionCount,
       invoiceCount,

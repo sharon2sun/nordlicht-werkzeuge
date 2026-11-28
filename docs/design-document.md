@@ -30,7 +30,7 @@ The shared import endpoint validates the declared entity against required CSV he
 
 ### 3.1 SQLite over PostgreSQL
 
-The app uses `better-sqlite3` and creates `data/agentf.db` by default; Foreign-key enforcement is enabled. The database uses SQLite's `DELETE` journal mode (not WAL), which suits the current single-user workflow without an external service.
+The app uses the asynchronous `sqlite` wrapper with the `sqlite3` driver and creates `data/agentf.db` by default; foreign-key enforcement is enabled. The database uses SQLite's `DELETE` journal mode (not WAL), which suits the current single-user workflow without an external service. Database operations are serialized by `DatabaseQueue` before they reach the SQLite connection.
 
 ### 3.2 Idempotency: SHA-256 File Hash + Entity-Specific Conflict Rules
 
@@ -96,6 +96,6 @@ Imported entity rows carry `import_run_id`, `source_file`, and `source_row`. `in
 
 ## 5. Security and Data Sovereignty
 
-Uploads are held in memory and stored data remains in the local SQLite database; the app makes no outbound HTTP calls. Runtime dependencies are `express`, `better-sqlite3`, `multer`, `react`, and `react-dom`. SQL uses prepared statements and bound values. Parsers validate required fields and formats, while database `CHECK` constraints cover selected enums.
+Uploads are held in memory and stored data remains in the local SQLite database; the app makes no outbound HTTP calls. Runtime dependencies are `express`, `sqlite`, `sqlite3`, `multer`, `react`, and `react-dom`. SQL uses bound values and asynchronous database methods. Tests open the same asynchronous database implementation in memory. Parsers validate required fields and formats, while database `CHECK` constraints cover selected enums.
 
 The Express server calls `app.listen(PORT)` without an explicit host, and the API has no authentication. It is therefore not guaranteed to be loopback-only and should not be exposed to untrusted networks.

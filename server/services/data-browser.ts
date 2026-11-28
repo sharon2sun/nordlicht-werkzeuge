@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3';
+import type { DbClient } from '../database';
 import type { DataKind, PaginatedRows } from '../types';
 
 const PAGE_SIZE = 100;
@@ -99,27 +99,32 @@ const configs: Record<DataKind, DataConfig> = {
   },
 };
 
-export function getDataPage(
-  db: Database.Database,
+export async function getDataPage(
+  db: DbClient,
   kind: string,
   requestedPage: number,
   sort: string | undefined,
   order: PageOrder,
   search: string,
-): PaginatedRows<Record<string, unknown>> & { primaryKey: string } {
+): Promise<PaginatedRows<Record<string, unknown>> & { primaryKey: string }> {
   if (!(kind in configs)) throw new Error(`Unknown data kind: ${kind}`);
   const config = configs[kind as DataKind];
   const sortKey = sort && config.allowedSorts.includes(sort) ? sort : config.defaultSort;
   const base = config.query(search);
   const countSql = `SELECT COUNT(*) AS count FROM (${base.sql}) AS filtered`;
-  const total = Number((db.prepare(countSql).get(...base.params) as { count: number }).count);
+  const count = await db.get<{ count: number }>(countSql, ...base.params);
+  if (!count) throw new Error('Database did not return the filtered row count.');
+  const total = Number(count.count);
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const page = Math.min(Math.max(1, Math.max(1, requestedPage)), pageCount);
   const direction = order === 'asc' ? 'ASC' : 'DESC';
   const secondarySort = config.stableSort.split(',').map((value) => value.trim()).join(', ');
-  const rows = db.prepare(
+  const rows = await db.all<Record<string, unknown>[]>(
     `${base.sql} ORDER BY ${sortKey} IS NULL, ${sortKey} ${direction}, ${secondarySort} ${direction} LIMIT ? OFFSET ?`,
-  ).all(...base.params, PAGE_SIZE, (page - 1) * PAGE_SIZE) as Record<string, unknown>[];
+    ...base.params,
+    PAGE_SIZE,
+    (page - 1) * PAGE_SIZE,
+  );
 
   return { rows, page, pageSize: PAGE_SIZE, total, primaryKey: config.primaryKey };
 }

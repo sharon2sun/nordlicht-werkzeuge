@@ -10,7 +10,7 @@
 
 **Decision:** Use `sqlite` for data persistency; create the database automatically on first run with no external service or setup.
 
-**Alternatives Considered:** PostgreSQL and Docker add installation and configuration steps.
+**Alternatives Considered:** PostgreSQL and Docker add installation and configuration steps. `better-sqlite3` was considered as a synchronous driver, but the project uses the asynchronous `sqlite`/`sqlite3` combination so database calls return promises and database work is serialized by `DatabaseQueue`.
 
 ---
 
