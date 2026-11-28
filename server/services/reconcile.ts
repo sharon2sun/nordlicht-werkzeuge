@@ -221,8 +221,19 @@ export function getMatchedReconciliationsPage(
   requestedPage: number,
   sortBy: 'bookingDate' | 'invoiceDate' | 'matchedDate',
   order: PageOrder,
+  search = '',
 ): PaginatedRows<MatchedReconciliation> {
-  const total = rowCount(db, `SELECT COUNT(*) AS count FROM reconciliations WHERE status='matched'`);
+  const searchTerms = search.split(',').map((term) => term.trim()).filter(Boolean);
+  const searchFilter = searchTerms.length > 0
+    ? ` AND (${searchTerms.map(() => '(instr(lower(r.invoice_no), lower(?)) > 0 OR instr(lower(r.tx_id), lower(?)) > 0)').join(' OR ')})`
+    : '';
+  const params = searchTerms.flatMap((term) => [term, term]);
+  const total = rowCount(
+    db,
+    `SELECT COUNT(*) AS count FROM reconciliations r
+     WHERE r.status='matched'${searchFilter}`,
+    ...params,
+  );
   const page = pageBounds(total, requestedPage);
   const direction = order === 'asc' ? 'ASC' : 'DESC';
   const dateColumn = {
@@ -239,10 +250,10 @@ export function getMatchedReconciliationsPage(
      FROM reconciliations r
      JOIN bank_transactions tx ON tx.tx_id=r.tx_id
      JOIN invoices i ON i.invoice_no=r.invoice_no
-     WHERE r.status='matched'
+     WHERE r.status='matched'${searchFilter}
      ORDER BY ${dateColumn} ${direction}, r.id ${direction}
      LIMIT ? OFFSET ?`,
-  ).all(PAGE_SIZE, page.offset) as MatchedReconciliation[];
+  ).all(...params, PAGE_SIZE, page.offset) as MatchedReconciliation[];
 
   return { rows, ...page, total };
 }

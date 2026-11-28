@@ -375,27 +375,59 @@ function PaginationControls({
 
 function MatchedTab({ refreshKey }: { refreshKey: number }) {
   const [activeMatchId, setActiveMatchId] = useState<number | null>(null);
+  const [search, setSearch] = useState('');
+  const searchTerms = search.split(',').map((term) => term.trim()).filter(Boolean);
+  const searchParams = new URLSearchParams();
+  if (searchTerms.length > 0) searchParams.set('search', searchTerms.join(','));
   const pagination = useServerPage<MatchedReconciliation, 'bookingDate' | 'invoiceDate' | 'matchedDate'>(
     '/api/reconcile/matched',
     'matchedDate',
     refreshKey,
+    searchParams.toString(),
   );
-  if (pagination.load.state === 'loading') return <p className="text-sm text-muted" aria-live="polite">Loading matched reconciliations…</p>;
-  if (pagination.load.state === 'error') {
+  const searchControl = (
+    <MatchedSearch
+      value={search}
+      onChange={(value) => {
+        setSearch(value);
+        pagination.setPage(1);
+      }}
+    />
+  );
+  if (pagination.load.state === 'loading') {
     return (
-      <div role="alert" className="flex items-center justify-between gap-4 rounded bg-reject-tint px-4 py-3 text-sm text-reject">
-        <span>Could not load matches: {pagination.load.message}</span>
-        <button type="button" onClick={pagination.retry} className="shrink-0 rounded border border-reject px-3 py-1.5 font-medium hover:bg-white">
-          Retry
-        </button>
+      <div className="space-y-4">
+        {searchControl}
+        <p className="text-sm text-muted" aria-live="polite">Loading matched reconciliations…</p>
       </div>
     );
   }
-  if (pagination.total === 0) return <Empty>No matched reconciliations yet.</Empty>;
+  if (pagination.load.state === 'error') {
+    return (
+      <div className="space-y-4">
+        {searchControl}
+        <div role="alert" className="flex items-center justify-between gap-4 rounded bg-reject-tint px-4 py-3 text-sm text-reject">
+          <span>Could not load matches: {pagination.load.message}</span>
+          <button type="button" onClick={pagination.retry} className="shrink-0 rounded border border-reject px-3 py-1.5 font-medium hover:bg-white">
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (pagination.total === 0) {
+    return (
+      <div className="space-y-4">
+        {searchControl}
+        <Empty>{searchTerms.length > 0 ? 'No matched records match your search.' : 'No matched reconciliations yet.'}</Empty>
+      </div>
+    );
+  }
   const rows = pagination.load.data.rows;
 
   return (
-    <>
+    <div className="space-y-4">
+      {searchControl}
       <Table head={[
         'Transaction',
         dateColumn(
@@ -460,7 +492,25 @@ function MatchedTab({ refreshKey }: { refreshKey: number }) {
       {activeMatchId !== null && (
         <MatchedDetailsDialog matchId={activeMatchId} onClose={() => setActiveMatchId(null)} />
       )}
-    </>
+    </div>
+  );
+}
+
+function MatchedSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <label className="block text-sm font-medium">
+      Search by invoice number or transaction ID
+      <input
+        type="search"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder="e.g. INV-001, TX-001"
+        className="mt-1 block w-full rounded border border-line px-3 py-2 font-normal"
+      />
+      <span className="mt-1 block text-xs font-normal text-muted">
+        Partial matches ignore case. Separate multiple IDs with commas.
+      </span>
+    </label>
   );
 }
 

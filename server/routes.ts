@@ -134,11 +134,13 @@ export function createRouter(db: Database.Database): Router {
   api.get('/reconcile/matched', (req, res) => {
     const query = parsePageQuery(req, res, ['bookingDate', 'invoiceDate', 'matchedDate'], 'matchedDate');
     if (!query) return;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     res.json(getMatchedReconciliationsPage(
       db,
       query.page,
       query.sort,
       query.order,
+      search,
     ));
   });
   api.get('/reconcile/matched/:id', (req, res) => {

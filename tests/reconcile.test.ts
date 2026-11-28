@@ -98,6 +98,27 @@ describe('reconciliation', () => {
     });
   });
 
+  it('searches matched reconciliations by partial invoice or transaction ID, including comma-separated terms', () => {
+    openTestDb();
+    addInvoice('INV-ALPHA-123', 'K1', 10000);
+    addInvoice('INV-BETA-456', 'K1', 20000);
+    addTransaction('TX-FIRST-123', 10000);
+    addTransaction('TX-SECOND-456', 20000);
+    const insertMatch = db.prepare(
+      `INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
+       VALUES (?, ?, 'manual', 'matched', 'test match')`,
+    );
+    insertMatch.run('TX-FIRST-123', 'INV-ALPHA-123');
+    insertMatch.run('TX-SECOND-456', 'INV-BETA-456');
+
+    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc', 'alpha').rows.map((row) => row.invoiceNo))
+      .toEqual(['INV-ALPHA-123']);
+    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc', 'tx-second').rows.map((row) => row.txId))
+      .toEqual(['TX-SECOND-456']);
+    expect(getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc', 'first, BETA').rows.map((row) => row.id))
+      .toHaveLength(2);
+  });
+
   it('filters manual-match candidates by case-insensitive partial primary key', () => {
     openTestDb();
     addInvoice('INV-ABC-123', 'K1', 10000);
