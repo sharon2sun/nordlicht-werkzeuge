@@ -363,8 +363,8 @@ describe('invoice import', () => {
     await db.run(`INSERT INTO bank_transactions (
          tx_id, booking_date, amount_cents, currency, import_run_id, source_file, source_row,
          reconcile_status
-       ) VALUES ('TX-1', '2026-04-15', 984093, 'EUR', ?, 'bank.json', 1, 'success')`, invoice.import_run_id);
-    await db.run(`UPDATE invoices SET reconcile_status='success' WHERE invoice_no='RE-1'`);
+       ) VALUES ('TX-1', '2026-04-15', 984093, 'EUR', ?, 'bank.json', 1, 'matched')`, invoice.import_run_id);
+    await db.run(`UPDATE invoices SET reconcile_status='matched' WHERE invoice_no='RE-1'`);
     await db.run(`INSERT INTO reconciliations (tx_id, invoice_no, method, status, explanation)
        VALUES ('TX-1', 'RE-1', 'reference', 'matched', 'Invoice reference matched')`);
 
@@ -376,10 +376,10 @@ describe('invoice import', () => {
     expect(updated.updated).toBe(1);
     expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
     expect(await db.get('SELECT reconcile_status FROM invoices WHERE invoice_no=?', 'RE-1')).toEqual({
-      reconcile_status: 'pending',
+      reconcile_status: null,
     });
     expect(await db.get('SELECT reconcile_status FROM bank_transactions WHERE tx_id=?', 'TX-1')).toEqual({
-      reconcile_status: 'pending',
+      reconcile_status: null,
     });
   });
 });

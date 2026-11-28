@@ -184,8 +184,8 @@ describe('reconciliation', () => {
       method: 'reference',
       status: 'matched',
     });
-    expect(await db.get('SELECT reconcile_status FROM invoices')).toEqual({ reconcile_status: 'success' });
-    expect(await db.get('SELECT reconcile_status FROM bank_transactions')).toEqual({ reconcile_status: 'success' });
+    expect(await db.get('SELECT reconcile_status FROM invoices')).toEqual({ reconcile_status: 'matched' });
+    expect(await db.get('SELECT reconcile_status FROM bank_transactions')).toEqual({ reconcile_status: 'matched' });
     await runReconciliation(db);
     expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 1 });
   });
@@ -226,7 +226,7 @@ describe('reconciliation', () => {
     await runReconciliation(db);
 
     expect(await db.get('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?', 'TX-1')).toEqual({
-      reconcile_status: 'error',
+      reconcile_status: 'unmatched',
       reconcile_reason: 'Invoice number RE-2026-99999 in the bank reference was not found in the system.',
     });
     expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
@@ -259,11 +259,11 @@ describe('reconciliation', () => {
       { invoice_no: 'INV-2', method: 'reference' },
     ]);
     expect(await db.all('SELECT reconcile_status FROM invoices ORDER BY invoice_no')).toEqual([
-      { reconcile_status: 'success' },
-      { reconcile_status: 'success' },
+      { reconcile_status: 'matched' },
+      { reconcile_status: 'matched' },
     ]);
     expect(await db.get('SELECT reconcile_status FROM bank_transactions WHERE tx_id=?', 'TX-1')).toEqual({
-      reconcile_status: 'success',
+      reconcile_status: 'matched',
     });
   });
 
@@ -280,7 +280,7 @@ describe('reconciliation', () => {
 
     expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
     expect(await db.get('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?', 'TX-1')).toEqual({
-      reconcile_status: 'error',
+      reconcile_status: 'unmatched',
       reconcile_reason: 'The reference lists multiple invoices, but their combined amount or currency does not match the transaction.',
     });
   });
@@ -305,7 +305,7 @@ describe('reconciliation', () => {
     });
   });
 
-  it('marks ambiguous candidates as errors with reasons for manual review', async () => {
+  it('marks ambiguous candidates as unmatched with reasons for manual review', async () => {
     await openTestDb();
     await addPartner('K1');
     await addPartner('K2');
@@ -317,7 +317,7 @@ describe('reconciliation', () => {
     expect(overview.summary.matched).toBe(0);
     expect((await getUnmatchedTransactionsPage(db, 1, 'desc')).rows[0]).toMatchObject({
       txId: 'TX-3',
-      reconcileStatus: 'error',
+      reconcileStatus: 'unmatched',
       reconcileReason: 'More than one invoice has the same amount within the date window.',
     });
     expect(overview.summary.needsReview).toBe(3);
@@ -354,11 +354,11 @@ describe('reconciliation', () => {
       },
     ]);
     expect(await db.get('SELECT reconcile_status FROM bank_transactions WHERE tx_id=?', 'TX-5')).toEqual({
-      reconcile_status: 'success',
+      reconcile_status: 'matched',
     });
     expect(await db.all('SELECT reconcile_status FROM invoices ORDER BY invoice_no')).toEqual([
-      { reconcile_status: 'success' },
-      { reconcile_status: 'success' },
+      { reconcile_status: 'matched' },
+      { reconcile_status: 'matched' },
     ]);
     expect((await getMatchedReconciliationsPage(db, 1, 'matchedDate', 'desc')).rows).toMatchObject([
       {
@@ -419,11 +419,11 @@ describe('reconciliation', () => {
       },
     ]);
     expect(await db.all('SELECT reconcile_status FROM bank_transactions ORDER BY tx_id')).toEqual([
-      { reconcile_status: 'success' },
-      { reconcile_status: 'success' },
+      { reconcile_status: 'matched' },
+      { reconcile_status: 'matched' },
     ]);
     expect(await db.get('SELECT reconcile_status FROM invoices WHERE invoice_no=?', 'INV-8')).toEqual({
-      reconcile_status: 'success',
+      reconcile_status: 'matched',
     });
 
     const matchId = (await db.get(`SELECT id FROM reconciliations WHERE tx_id='TX-8A' AND invoice_no='INV-8'`) as { id: number }).id;

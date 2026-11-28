@@ -309,7 +309,7 @@ export default function DataBrowser() {
                     }`}
                   >
                     {column.format === 'reconciled'
-                      ? (row.reconcile_status === 'success' ? <ReconciledIcon /> : null)
+                      ? (row.reconcile_status === 'matched' ? <ReconciledIcon /> : null)
                       : display(row, column.key, column.format)}
                   </td>
                 ))}

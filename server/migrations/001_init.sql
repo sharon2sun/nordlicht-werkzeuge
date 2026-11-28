@@ -83,7 +83,7 @@ CREATE TABLE invoices (
   -- statuses, the newer invoice date wins. Equal status/date conflicts are flagged for review.
   needs_review  BOOLEAN NOT NULL DEFAULT FALSE CHECK (needs_review IN (0,1)),
   review_reason TEXT,
-  reconcile_status TEXT CHECK (reconcile_status IS NULL OR reconcile_status IN ('pending','success','error')),
+  reconcile_status TEXT CHECK (reconcile_status IS NULL OR reconcile_status IN ('matched','unmatched')),
   reconcile_reason TEXT,
   import_run_id INTEGER NOT NULL REFERENCES import_runs(id), -- run that last wrote the row
   source_file   TEXT    NOT NULL,
@@ -107,7 +107,7 @@ CREATE TABLE bank_transactions (
   counterparty_name TEXT,
   counterparty_iban TEXT,                  -- NULL when empty in source
   reference         TEXT,                  -- free text, may contain several invoice numbers
-  reconcile_status  TEXT CHECK (reconcile_status IS NULL OR reconcile_status IN ('pending','success','error')),
+  reconcile_status  TEXT CHECK (reconcile_status IS NULL OR reconcile_status IN ('matched','unmatched')),
   reconcile_reason  TEXT,
   import_run_id     INTEGER NOT NULL REFERENCES import_runs(id),
   source_file       TEXT    NOT NULL,

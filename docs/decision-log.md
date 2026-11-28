@@ -49,7 +49,9 @@
 
 ## DECISION-006: Manual, Incremental Reconciliation
 
-**Decision:** Reconciliation runs only when the user clicks **Run Reconciliation**. Add `reconcile_status` to invoices and bank transactions: `NULL` (unprocessed), `pending` (eligible), `success` (matched), or `error` (manual review, reason in `reconcile_reason`). Confirmed matches mark both records `success`; invoice updates reset affected records to `pending` and remove stale matches. Re-runs consider non-`success` records only.
+**Decision:** Reconciliation runs only when the user clicks **Run Reconciliation**. Add `reconcile_status` to invoices and bank transactions: `NULL` (imported and not yet processed), `unmatched` (the reconciliation run completed without a confident match), or `matched` (a confirmed match exists). `reconcile_reason` stores the review or no-match reason.
+
+The automatic run processes only `NULL` records; it does not reprocess `unmatched` records or alter `matched` records. Manual matching accepts `NULL` and `unmatched` records, but rejects `matched` records. Confirmed matches mark both records `matched`. When source data changes, the importer resets affected records and linked records to `NULL` and removes stale reconciliation links so a new reconciliation run can evaluate them.
 
 **Alternatives Considered:** Auto-runs can match incomplete data; full rebuilds waste work; deriving status from joins adds query complexity.
 

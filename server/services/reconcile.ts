@@ -83,18 +83,18 @@ export async function getReconcileDashboard(db: DbClient): Promise<ReconcileDash
     rowCount(db, `SELECT COUNT(*) AS count FROM reconciliations WHERE status='matched'`),
     rowCount(
       db,
-      `SELECT COUNT(*) AS count FROM bank_transactions WHERE reconcile_status IS NOT 'success'`,
+      `SELECT COUNT(*) AS count FROM bank_transactions WHERE reconcile_status IS NULL OR reconcile_status='unmatched'`,
     ),
     rowCount(
       db,
-      `SELECT COUNT(*) AS count FROM invoices WHERE reconcile_status IS NOT 'success'`,
+      `SELECT COUNT(*) AS count FROM invoices WHERE reconcile_status IS NULL OR reconcile_status='unmatched'`,
     ),
     rowCount(db, 'SELECT COUNT(*) AS count FROM invoices WHERE needs_review=TRUE'),
     rowCount(
       db,
       `SELECT
-         (SELECT COUNT(*) FROM invoices WHERE reconcile_status='error') +
-         (SELECT COUNT(*) FROM bank_transactions WHERE reconcile_status='error') AS count`,
+         (SELECT COUNT(*) FROM invoices WHERE reconcile_status='unmatched') +
+         (SELECT COUNT(*) FROM bank_transactions WHERE reconcile_status='unmatched') AS count`,
     ),
   ]);
 
@@ -126,7 +126,7 @@ export async function getUnmatchedTransactionsPage(
   const searchFilter = searchTerms.length > 0
     ? ` AND (${searchTerms.map(() => 'instr(lower(tx.tx_id), lower(?)) > 0').join(' OR ')})`
     : '';
-  const where = `tx.reconcile_status IS NOT 'success'${searchFilter}`;
+  const where = `(tx.reconcile_status IS NULL OR tx.reconcile_status='unmatched')${searchFilter}`;
   const params = searchTerms;
   const total = await rowCount(db, `SELECT COUNT(*) AS count FROM bank_transactions tx WHERE ${where}`, ...params);
   const page = pageBounds(total, requestedPage);
@@ -186,8 +186,8 @@ export async function getUnpaidInvoicesPage(
   const searchTerms = search.split(',').map((term) => term.trim()).filter(Boolean);
   const conditions = [
     eligibleOnly
-      ? `reconcile_status IS NOT 'success' AND needs_review=FALSE`
-      : `reconcile_status IS NOT 'success'`,
+      ? `(reconcile_status IS NULL OR reconcile_status='unmatched') AND needs_review=FALSE`
+      : `(reconcile_status IS NULL OR reconcile_status='unmatched')`,
   ];
   if (searchTerms.length > 0) {
     conditions.push(`(${searchTerms.map(() => 'instr(lower(invoice_no), lower(?)) > 0').join(' OR ')})`);
@@ -432,21 +432,12 @@ function fxRateReason(transaction: CandidateWithEur, invoiceCurrency: string): s
 export async function runReconciliation(db: DbClient): Promise<ReconcileDashboard> {
   console.info('[reconcile] run requested');
   const run = withTransaction(db, async () => {
-    await db.run(
-      `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL
-       WHERE invoice_no IN (SELECT invoice_no FROM reconciliations WHERE status='matched')`,
-    );
-    await db.run(
-      `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL
-       WHERE tx_id IN (SELECT tx_id FROM reconciliations WHERE status='matched')`,
-    );
-
     const invoices = await db.all<InvoiceCandidate[]>(
       `SELECT i.invoice_no, i.partner_no, i.invoice_date, i.due_date, i.currency,
               i.gross_cents, p.iban AS partner_iban,
               i.source_file, i.source_row
        FROM invoices i LEFT JOIN partners p ON p.partner_no=i.partner_no
-       WHERE i.reconcile_status IS NOT 'success' AND i.needs_review=FALSE
+       WHERE i.reconcile_status IS NULL AND i.needs_review=FALSE
          AND i.status IN ('open','corrected')
        ORDER BY i.invoice_date, i.invoice_no`,
     );
@@ -459,7 +450,7 @@ export async function runReconciliation(db: DbClient): Promise<ReconcileDashboar
     const transactions = await db.all<TransactionCandidate[]>(
       `SELECT tx_id, booking_date, amount_cents, currency, amount_eur_cents, fx_rate,
               counterparty_name, counterparty_iban, reference, source_file, source_row
-       FROM bank_transactions WHERE reconcile_status IS NOT 'success'
+       FROM bank_transactions WHERE reconcile_status IS NULL
        ORDER BY booking_date, tx_id`,
     );
 
@@ -488,11 +479,11 @@ export async function runReconciliation(db: DbClient): Promise<ReconcileDashboar
       );
       matchedByMethod[method] += 1;
       await db.run(
-        `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL WHERE invoice_no=?`,
+        `UPDATE invoices SET reconcile_status='matched', reconcile_reason=NULL WHERE invoice_no=?`,
         invoice.invoice_no,
       );
       await db.run(
-        `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL WHERE tx_id=?`,
+        `UPDATE bank_transactions SET reconcile_status='matched', reconcile_reason=NULL WHERE tx_id=?`,
         transaction.tx_id,
       );
       unassignedTransactions.delete(transaction.tx_id);
@@ -592,7 +583,7 @@ export async function runReconciliation(db: DbClient): Promise<ReconcileDashboar
           ? `No USD/EUR rate is available for booking date ${transaction.booking_date}; amount/date matching could not be evaluated.`
           : 'No confident invoice match was found by reference, IBAN, or amount/date.');
       await db.run(
-        `UPDATE bank_transactions SET reconcile_status='error', reconcile_reason=? WHERE tx_id=?`,
+        `UPDATE bank_transactions SET reconcile_status='unmatched', reconcile_reason=? WHERE tx_id=?`,
         reason,
         transaction.tx_id,
       );
@@ -600,7 +591,7 @@ export async function runReconciliation(db: DbClient): Promise<ReconcileDashboar
 
     for (const invoice of availableInvoices.values()) {
       await db.run(
-        `UPDATE invoices SET reconcile_status='error', reconcile_reason=? WHERE invoice_no=?`,
+        `UPDATE invoices SET reconcile_status='unmatched', reconcile_reason=? WHERE invoice_no=?`,
         'No confident bank transaction match was found.',
         invoice.invoice_no,
       );
@@ -694,7 +685,7 @@ async function confirmManualReconciliationImpl(db: DbClient, input: unknown): Pr
     const transactionRows = await db.all<Array<{ tx_id: string }>>(
       `SELECT tx_id FROM bank_transactions
        WHERE tx_id IN (${txIds.map(() => '?').join(',')})
-         AND reconcile_status IS NOT 'success'`,
+         AND (reconcile_status IS NULL OR reconcile_status='unmatched')`,
       ...txIds,
     );
     if (transactionRows.length !== txIds.length) {
@@ -704,7 +695,7 @@ async function confirmManualReconciliationImpl(db: DbClient, input: unknown): Pr
     const invoiceRows = await db.all<Array<{ invoice_no: string }>>(
       `SELECT invoice_no FROM invoices
        WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})
-         AND reconcile_status IS NOT 'success' AND needs_review=FALSE
+         AND (reconcile_status IS NULL OR reconcile_status='unmatched') AND needs_review=FALSE
          AND status IN ('open','corrected')`,
       ...invoiceNos,
     );
@@ -742,12 +733,12 @@ async function confirmManualReconciliationImpl(db: DbClient, input: unknown): Pr
       }
     }
     await db.run(
-      `UPDATE bank_transactions SET reconcile_status='success', reconcile_reason=NULL
+      `UPDATE bank_transactions SET reconcile_status='matched', reconcile_reason=NULL
        WHERE tx_id IN (${txIds.map(() => '?').join(',')})`,
       ...txIds,
     );
     await db.run(
-      `UPDATE invoices SET reconcile_status='success', reconcile_reason=NULL
+      `UPDATE invoices SET reconcile_status='matched', reconcile_reason=NULL
        WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})`,
       ...invoiceNos,
     );

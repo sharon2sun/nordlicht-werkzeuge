@@ -65,7 +65,7 @@ export async function importBankTransactions(db: DbClient, file: UploadedFile, r
       );
       for (const { invoice_no } of linkedInvoices) {
         await db.run(
-          `UPDATE invoices SET reconcile_status='pending', reconcile_reason=NULL WHERE invoice_no=?`,
+          `UPDATE invoices SET reconcile_status=NULL, reconcile_reason=NULL WHERE invoice_no=?`,
           invoice_no,
         );
       }
@@ -74,7 +74,7 @@ export async function importBankTransactions(db: DbClient, file: UploadedFile, r
         `UPDATE bank_transactions SET booking_date=@bookingDate, value_date=@valueDate,
                 amount_cents=@amountCents, currency=@currency, amount_eur_cents=NULL, fx_rate=NULL,
                 counterparty_name=@counterpartyName, counterparty_iban=@counterpartyIban,
-                reconcile_status='pending', reconcile_reason=NULL,
+                reconcile_status=NULL, reconcile_reason=NULL,
                 reference=@reference, import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
          WHERE tx_id=@txId`,
         params,

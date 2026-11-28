@@ -154,7 +154,7 @@ async function updateInvoice(
             due_date=@dueDate, currency=@currency, net_cents=@netCents, vat_rate=@vatRate,
             vat_cents=@vatCents, gross_cents=@grossCents, description=@description, status=@status,
             revision=revision+1, needs_review=FALSE, review_reason=NULL,
-            reconcile_status='pending', reconcile_reason=NULL,
+            reconcile_status=NULL, reconcile_reason=NULL,
             import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
      WHERE invoice_no=@invoiceNo`,
     { ...record, runId, sourceFile, sourceRow },
@@ -168,7 +168,7 @@ async function releaseInvoiceReconciliations(db: DbClient, invoiceNo: string): P
   );
   for (const { tx_id } of linkedTransactions) {
     await db.run(
-      `UPDATE bank_transactions SET reconcile_status='pending', reconcile_reason=NULL WHERE tx_id=?`,
+      `UPDATE bank_transactions SET reconcile_status=NULL, reconcile_reason=NULL WHERE tx_id=?`,
       tx_id,
     );
   }
@@ -217,7 +217,7 @@ export async function resolveInvoiceConflict(
                 due_date=@dueDate, currency=@currency, net_cents=@netCents, vat_rate=@vatRate,
                 vat_cents=@vatCents, gross_cents=@grossCents, description=@description, status=@status,
                 revision=revision+1, needs_review=FALSE, review_reason=NULL,
-                reconcile_status='pending', reconcile_reason=NULL,
+                reconcile_status=NULL, reconcile_reason=NULL,
                 import_run_id=@runId, source_file=@sourceFile, source_row=@sourceRow
          WHERE invoice_no=@invoiceNo`,
         candidate,

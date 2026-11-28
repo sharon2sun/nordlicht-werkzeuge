@@ -65,22 +65,22 @@ Each parser also validates file structure against the expected schema for that e
 
 Reconciliation is never triggered automatically after a file upload. The Reconcile page exposes a single "Run Reconciliation" button. The user clicks it when data sets are ready. This prevents wasted computation and misleading partial results during incremental uploads.
 
-Both `invoices` and `bank_transactions` carry `reconcile_status`: `NULL` (unprocessed), `'pending'` (eligible), `'success'` (matched), or `'error'` (no confident match). `reconcile_reason` stores the review reason. Runs retry all non-`success` records; invoices marked `needs_review` are excluded.
+Both `invoices` and `bank_transactions` carry `reconcile_status`: `NULL` (imported and not yet processed), `'unmatched'` (processed without a confident match), or `'matched'` (confirmed match). `reconcile_reason` stores the no-match or review reason. Automatic runs process only `NULL` records; `unmatched` records remain available for manual matching, and `matched` records are not reprocessed. Invoices marked `needs_review` are excluded from automatic matching.
 
 Matching is deterministic and uses no AI or ML:
 
 1. **Reference:** extract invoice numbers from `reference`; if several are present, an exact amount can disambiguate.
 2. **IBAN:** match the transaction IBAN to a partner; if that partner has multiple eligible invoices, an exact amount can disambiguate.
 3. **Amount/date:** exact EUR amount within three days of the due date, or invoice date if no due date exists.
-4. Remaining eligible transactions and invoices are set to `'error'` with a review reason.
+4. Remaining eligible transactions and invoices are set to `'unmatched'` with a review reason.
 
 For USD transactions, reconciliation looks up the USD/EUR rate for the booking date and stores the converted amount and rate. The rate file therefore need not precede transaction import, but should be loaded before running reconciliation for USD amount/date matching. Without a rate, reference and IBAN matching remain available, but amount/date matching cannot be used. If a rate was missing during a run, importing it and rerunning reconciliation retries the matching.
 
 Every match must be explainable to a German tax auditor. A probabilistic model is not defensible in a financial audit.
 
-Manual matching is available from both the `Transactions needing an invoice` and `Invoices awaiting payment` lists. A reviewer can select one transaction with one or more invoices, or one invoice with one or more transactions. Each pair is stored as a `manual` reconciliation with the required explanation, and all selected records are marked `success`.
+Manual matching is available from both the `Transactions needing an invoice` and `Invoices awaiting payment` lists. A reviewer can select `NULL` or `'unmatched'` records only. A reviewer can select one transaction with one or more invoices, or one invoice with one or more transactions. Each pair is stored as a `manual` reconciliation with the required explanation, and all selected records are marked `'matched'`.
 
-When invoice or transaction data changes, the importer resets the changed record and its linked records to `'pending'`, then deletes the stale reconciliation links.
+When invoice or transaction data changes, the importer resets the changed record and its linked records to `NULL`, then deletes the stale reconciliation links.
 
 ### 3.5 Row-Level Error Isolation
 

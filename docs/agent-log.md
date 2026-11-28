@@ -54,6 +54,7 @@
 - Initial stack decision: Express + TypeScript backend, Vite + React + Tailwind + shadcn/ui frontend
 - Database implementation considered: synchronous `better-sqlite3` exposed database calls directly on the Node event loop
 - Final implementation: asynchronous `sqlite` wrapper with the `sqlite3` driver for production and in-memory Vitest tests
+- Reconciliation status: records start at `NULL`, automatic reconciliation processes only `NULL`, a confirmed match becomes `matched`, and no confident match becomes `unmatched`; `pending` and `error` are not reconciliation statuses
 - Project scaffold: `server/` (db.ts, index.ts, routes.ts, parsers/, services/, migrations/, scripts/) and `client/` (pages/Import.tsx, pages/Reconcile.tsx, pages/Data.tsx)
 - Database schema: 7 tables with source_file/source_row audit columns on every data table
 - Configuration files: package.json, .env.example, .gitignore, README.md

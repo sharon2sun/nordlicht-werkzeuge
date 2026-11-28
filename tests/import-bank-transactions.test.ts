@@ -130,10 +130,10 @@ describe('bank transaction import', () => {
       amount_eur_cents: null,
       fx_rate: null,
       source_file: 'existing.json',
-      reconcile_status: 'pending',
+      reconcile_status: null,
     });
     expect(await db.get('SELECT reconcile_status FROM invoices WHERE invoice_no=?', 'INV-1')).toEqual({
-      reconcile_status: 'pending',
+      reconcile_status: null,
     });
     expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
     const mixed = await importJson(
