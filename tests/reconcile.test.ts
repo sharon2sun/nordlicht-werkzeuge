@@ -245,6 +245,143 @@ describe('reconciliation', () => {
     });
   });
 
+  it('matches a unique IBAN amount within 7 days without considering other invoices', async () => {
+    await openTestDb();
+    await addPartner('K1', 'DE89370400440532013000');
+    await addInvoice('INV-IBAN-1', 'K1', 10000, {
+      invoiceDate: '2026-01-10',
+      dueDate: '2026-01-12',
+    });
+    await addInvoice('INV-IBAN-2', 'K1', 20000, {
+      invoiceDate: '2026-01-11',
+      dueDate: '2026-01-13',
+    });
+    await addInvoice('INV-IBAN-OUT', 'K1', 10000, {
+      invoiceDate: '2025-12-01',
+      dueDate: '2025-12-01',
+    });
+    await addTransaction('TX-IBAN', 10000, {
+      bookingDate: '2026-01-10',
+      iban: 'DE89370400440532013000',
+    });
+
+    await runReconciliation(db);
+
+    expect(await db.get('SELECT tx_id, invoice_no, method FROM reconciliations')).toEqual({
+      tx_id: 'TX-IBAN',
+      invoice_no: 'INV-IBAN-1',
+      method: 'iban',
+    });
+  });
+
+  it('does not use an IBAN amount match outside the 7-day invoice window', async () => {
+    await openTestDb();
+    await addPartner('K1', 'DE89370400440532013000');
+    await addInvoice('INV-IBAN-OLD', 'K1', 10000, {
+      invoiceDate: '2025-12-01',
+      dueDate: '2025-12-01',
+    });
+    await addTransaction('TX-IBAN-OLD', 10000, {
+      bookingDate: '2026-01-10',
+      iban: 'DE89370400440532013000',
+    });
+
+    await runReconciliation(db);
+
+    expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
+  });
+
+  it('matches a USD IBAN invoice within 7 days using the booking-date FX rate', async () => {
+    await openTestDb();
+    await addPartner('K1', 'DE89370400440532013000');
+    await addInvoice('INV-IBAN-USD', 'K1', 10000, {
+      invoiceDate: '2026-01-05',
+      dueDate: '2026-01-08',
+      currency: 'EUR',
+    });
+    await addTransaction('TX-IBAN-USD', 11000, {
+      bookingDate: '2026-01-06',
+      currency: 'USD',
+      iban: 'DE89370400440532013000',
+    });
+    await db.run(`INSERT INTO fx_rates (rate_date, currency, rate, import_run_id, source_file, source_row)
+       VALUES ('2026-01-06', 'USD', 1.1, 1, 'rates.csv', 2)`);
+
+    await runReconciliation(db);
+
+    expect(await db.get('SELECT invoice_no, method FROM reconciliations')).toEqual({
+      invoice_no: 'INV-IBAN-USD',
+      method: 'iban',
+    });
+  });
+
+  it('leaves USD IBAN candidates unmatched when no booking-date FX rate exists', async () => {
+    await openTestDb();
+    await addPartner('K1', 'DE89370400440532013000');
+    await addInvoice('INV-IBAN-NO-FX', 'K1', 10000, {
+      invoiceDate: '2026-01-05',
+      dueDate: '2026-01-08',
+      currency: 'EUR',
+    });
+    await addTransaction('TX-IBAN-NO-FX', 11000, {
+      bookingDate: '2026-01-06',
+      currency: 'USD',
+      iban: 'DE89370400440532013000',
+    });
+
+    await runReconciliation(db);
+
+    expect(await db.get('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?', 'TX-IBAN-NO-FX')).toEqual({
+      reconcile_status: 'unmatched',
+      reconcile_reason: 'No USD/EUR rate is available for booking date 2026-01-06; IBAN amount matching could not be evaluated.',
+    });
+  });
+
+  it('marks a USD/EUR reference match unmatched when no FX rate exists', async () => {
+    await openTestDb();
+    await addInvoice('INV-USD-1', 'K1', 10000, { currency: 'EUR' });
+    await addTransaction('TX-USD-1', 11000, {
+      currency: 'USD',
+      reference: 'Payment INV-USD-1',
+    });
+
+    await runReconciliation(db);
+
+    const reason = 'No USD/EUR FX rate is available for booking date 2026-01-01; invoice reference matching could not be evaluated.';
+    expect(await db.get('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?', 'TX-USD-1')).toEqual({
+      reconcile_status: 'unmatched',
+      reconcile_reason: reason,
+    });
+    expect(await db.get('SELECT reconcile_status, reconcile_reason FROM invoices WHERE invoice_no=?', 'INV-USD-1')).toEqual({
+      reconcile_status: 'unmatched',
+      reconcile_reason: reason,
+    });
+    expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
+  });
+
+  it('marks every referenced currency-mismatched invoice and transaction unmatched when FX is missing', async () => {
+    await openTestDb();
+    await addInvoice('INV-USD-1', 'K1', 4000, { currency: 'EUR' });
+    await addInvoice('INV-USD-2', 'K1', 6000, { currency: 'EUR' });
+    await addTransaction('TX-USD-2', 11000, {
+      currency: 'USD',
+      reference: 'Payment INV-USD-1 and INV-USD-2',
+    });
+
+    await runReconciliation(db);
+
+    const reason = 'No USD/EUR FX rate is available for booking date 2026-01-01; invoice reference matching could not be evaluated.';
+    expect(await db.get('SELECT reconcile_status, reconcile_reason FROM bank_transactions WHERE tx_id=?', 'TX-USD-2')).toEqual({
+      reconcile_status: 'unmatched',
+      reconcile_reason: reason,
+    });
+    expect(await db.all('SELECT reconcile_status, reconcile_reason FROM invoices ORDER BY invoice_no')).toEqual([
+      { reconcile_status: 'unmatched', reconcile_reason: reason },
+      { reconcile_status: 'unmatched', reconcile_reason: reason },
+    ]);
+    expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
+  });
+
   it('matches every referenced invoice when their combined amount equals the transaction', async () => {
     await openTestDb();
     await addInvoice('INV-1', 'K1', 4000);
@@ -285,23 +422,47 @@ describe('reconciliation', () => {
     });
   });
 
-  it('matches by converted EUR amount within three days of the due date', async () => {
+  it('marks a converted EUR heuristic candidate as needing review', async () => {
     await openTestDb();
     await addPartner('K1');
-    await addInvoice('INV-2', 'K1', 10000, { dueDate: '2026-01-03' });
+    await addInvoice('INV-2', 'K1', 10000, { invoiceDate: '2026-01-03' });
     await addTransaction('TX-2', 11000, { bookingDate: '2026-01-06', currency: 'USD' });
     await db.run(`INSERT INTO fx_rates (rate_date, currency, rate, import_run_id, source_file, source_row)
        VALUES ('2026-01-06', 'USD', 1.1, 1, 'rates.csv', 2)`);
 
     const overview = await runReconciliation(db);
-    expect(overview.summary.matched).toBe(1);
-    expect(await db.get('SELECT method, explanation FROM reconciliations')).toEqual({
-      method: 'heuristic',
-      explanation: 'EUR amount matches and booking date is within 3 days of the invoice due date. Daily FX rate for 2026-01-06: 1 EUR = 1.1 USD.',
+    expect(overview.summary.matched).toBe(0);
+    expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
+    expect(await db.get('SELECT reconcile_status, reconcile_reason FROM bank_transactions')).toEqual({
+      reconcile_status: 'heuristic',
+      reconcile_reason: 'EUR amount matches and booking date is within 7 days of the invoice date. Daily FX rate for 2026-01-06: 1 EUR = 1.1 USD.',
+    });
+    expect(await db.get('SELECT reconcile_status, reconcile_reason FROM invoices')).toEqual({
+      reconcile_status: 'heuristic',
+      reconcile_reason: 'EUR amount matches and booking date is within 7 days of the invoice date. Daily FX rate for 2026-01-06: 1 EUR = 1.1 USD.',
     });
     expect(await db.get('SELECT amount_eur_cents, fx_rate FROM bank_transactions')).toEqual({
       amount_eur_cents: 10000,
       fx_rate: 1.1,
+    });
+  });
+
+  it('marks one heuristic invoice for review and marks the remaining invoice unmatched', async () => {
+    await openTestDb();
+    await addPartner('K1');
+    await addInvoice('INV-HEURISTIC-1', 'K1', 10000, { invoiceDate: '2026-01-03' });
+    await addInvoice('INV-HEURISTIC-2', 'K1', 9000, { invoiceDate: '2026-01-05' });
+    await addTransaction('TX-HEURISTIC', 10000, { bookingDate: '2026-01-06', currency: 'EUR' });
+
+    await runReconciliation(db);
+
+    expect(await db.get('SELECT COUNT(*) AS count FROM reconciliations')).toEqual({ count: 0 });
+    expect(await db.get('SELECT reconcile_status FROM bank_transactions')).toEqual({ reconcile_status: 'heuristic' });
+    expect(await db.get('SELECT reconcile_status FROM invoices WHERE invoice_no=?', 'INV-HEURISTIC-1')).toEqual({
+      reconcile_status: 'heuristic',
+    });
+    expect(await db.get('SELECT reconcile_status FROM invoices WHERE invoice_no=?', 'INV-HEURISTIC-2')).toEqual({
+      reconcile_status: 'unmatched',
     });
   });
 
@@ -318,7 +479,7 @@ describe('reconciliation', () => {
     expect((await getUnmatchedTransactionsPage(db, 1, 'desc')).rows[0]).toMatchObject({
       txId: 'TX-3',
       reconcileStatus: 'unmatched',
-      reconcileReason: 'More than one invoice has the same amount within the date window.',
+      reconcileReason: 'More than one invoice has the same amount within the 7-day invoice-date window.',
     });
     expect(overview.summary.needsReview).toBe(3);
     expect((await getReconcileDashboard(db)).summary.needsReview).toBe(3);

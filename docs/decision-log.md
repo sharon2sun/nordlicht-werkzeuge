@@ -65,7 +65,27 @@ The automatic run processes only `NULL` records; it does not reprocess `unmatche
 
 ---
 
-## DECISION-008: V2 Scope — Batched Imports and Asynchronous Reconciliation
+## DECISION-008: Reconciliation matching methods
+
+**Decision:** Automatic reconciliation runs only for unprocessed records: bank transactions and invoices with `reconcile_status=NULL`.
+
+| Priority                         | Bank transaction data                                 | Invoice selection                                                                                                                                                                         | 
+| -------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | 
+| 1. Invoice number             | Bank reference containing hyphenated invoice number(s) | Extract candidates from the reference. Normalize punctuation by removing non-alphanumeric characters and uppercasing. | 
+| 2. IBAN             | Counterparty IBAN                                     | Match the IBAN only when it belongs to exactly one partner. Select eligible invoices linked to that partner, then keep only invoices whose `invoice_date` is within 7 calendar days of the transaction booking date. |
+| 3. EUR amount and date heuristic | EUR amount and booking date                           | If reference and IBAN matching find no result, compare the transaction with eligible EUR invoices using `invoice_date` within 7 calendar days. Confirm only one unique amount match; leave other candidates unchanged. |
+
+
+When transaction and invoice currencies differ, the system looks up the USD/EUR FX rate for the transaction booking date before comparing amounts. If no rate exists, the related unmatched record receives a missing-FX reason. IBAN and heuristic matching first select invoices within ±7 calendar days of the booking date by `invoice_date`, then confirm only exactly one invoice whose converted amount matches the transaction; other candidates remain unchanged and do not block the match. Ambiguous heuristic and IBAN candidate sets are left unresolved. When a USD transaction is converted, the resolved EUR amount and FX rate are persisted on the bank transaction. For same-currency and reference-only matches, no FX conversion is required.
+
+Heuristic matches are review candidates, not confirmed matches. A unique heuristic result sets `reconcile_status='heuristic'` on both the transaction and invoice and stores the matching reason in `reconcile_reason`; it does not create a reconciliations row. Records with status `heuristic`, `unmatched`, or `NULL` remain visible for manual reconciliation, while only `matched` is excluded.
+
+
+**Alternatives Considered:** Use AI to perform the matching. This approach was rejected because accounting and audit requirements demand exact amounts and fully explainable decisions; reconciliation must therefore follow deterministic, human-auditable rules rather than probabilistic AI matching.
+
+---
+
+## DECISION-009: V2 Scope — Batched Imports and Asynchronous Reconciliation
 
 ### Current study case
 

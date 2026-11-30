@@ -83,18 +83,20 @@ export async function getReconcileDashboard(db: DbClient): Promise<ReconcileDash
     rowCount(db, `SELECT COUNT(*) AS count FROM reconciliations WHERE status='matched'`),
     rowCount(
       db,
-      `SELECT COUNT(*) AS count FROM bank_transactions WHERE reconcile_status IS NULL OR reconcile_status='unmatched'`,
+      `SELECT COUNT(*) AS count FROM bank_transactions WHERE reconcile_status IS NULL OR reconcile_status!='matched'`,
     ),
     rowCount(
       db,
-      `SELECT COUNT(*) AS count FROM invoices WHERE reconcile_status IS NULL OR reconcile_status='unmatched'`,
+      `SELECT COUNT(*) AS count FROM invoices WHERE reconcile_status IS NULL OR reconcile_status!='matched'`,
     ),
     rowCount(db, 'SELECT COUNT(*) AS count FROM invoices WHERE needs_review=TRUE'),
     rowCount(
       db,
       `SELECT
          (SELECT COUNT(*) FROM invoices WHERE reconcile_status='unmatched') +
-         (SELECT COUNT(*) FROM bank_transactions WHERE reconcile_status='unmatched') AS count`,
+         (SELECT COUNT(*) FROM bank_transactions WHERE reconcile_status='unmatched') +
+         (SELECT COUNT(*) FROM invoices WHERE reconcile_status='heuristic') +
+         (SELECT COUNT(*) FROM bank_transactions WHERE reconcile_status='heuristic') AS count`,
     ),
   ]);
 
@@ -126,7 +128,7 @@ export async function getUnmatchedTransactionsPage(
   const searchFilter = searchTerms.length > 0
     ? ` AND (${searchTerms.map(() => 'instr(lower(tx.tx_id), lower(?)) > 0').join(' OR ')})`
     : '';
-  const where = `(tx.reconcile_status IS NULL OR tx.reconcile_status='unmatched')${searchFilter}`;
+  const where = `(tx.reconcile_status IS NULL OR tx.reconcile_status!='matched')${searchFilter}`;
   const params = searchTerms;
   const total = await rowCount(db, `SELECT COUNT(*) AS count FROM bank_transactions tx WHERE ${where}`, ...params);
   const page = pageBounds(total, requestedPage);
@@ -186,8 +188,8 @@ export async function getUnpaidInvoicesPage(
   const searchTerms = search.split(',').map((term) => term.trim()).filter(Boolean);
   const conditions = [
     eligibleOnly
-      ? `(reconcile_status IS NULL OR reconcile_status='unmatched') AND needs_review=FALSE`
-      : `(reconcile_status IS NULL OR reconcile_status='unmatched')`,
+      ? `(reconcile_status IS NULL OR reconcile_status!='matched') AND needs_review=FALSE`
+      : `(reconcile_status IS NULL OR reconcile_status!='matched')`,
   ];
   if (searchTerms.length > 0) {
     conditions.push(`(${searchTerms.map(() => 'instr(lower(invoice_no), lower(?)) > 0').join(' OR ')})`);
@@ -421,6 +423,53 @@ async function resolveEurAmount(
   return { eurCents, fxRateUsed: rate.rate };
 }
 
+async function resolveReferenceFx(
+  db: DbClient,
+  transaction: CandidateWithEur,
+  invoice: InvoiceCandidate,
+): Promise<{ invoiceEurCents: number | null; fxRateUsed: number | null }> {
+  if (transaction.currency === invoice.currency) {
+    return { invoiceEurCents: invoice.gross_cents, fxRateUsed: null };
+  }
+  if (transaction.currency === 'EUR' && invoice.currency === 'USD') {
+    const rate = await db.get<{ rate: number }>(
+      `SELECT rate FROM fx_rates WHERE rate_date=? AND currency='USD'`,
+      transaction.booking_date,
+    );
+    if (!rate) return { invoiceEurCents: null, fxRateUsed: null };
+    return {
+      invoiceEurCents: Math.round(invoice.gross_cents / rate.rate),
+      fxRateUsed: rate.rate,
+    };
+  }
+  if (transaction.currency === 'USD' && invoice.currency === 'EUR') {
+    return {
+      invoiceEurCents: transaction.eurCents === null ? null : invoice.gross_cents,
+      fxRateUsed: transaction.fxRateUsed,
+    };
+  }
+  return { invoiceEurCents: null, fxRateUsed: null };
+}
+
+async function combinedReferenceAmountMatches(
+  db: DbClient,
+  transaction: CandidateWithEur,
+  invoices: InvoiceCandidate[],
+): Promise<boolean> {
+  if (invoices.length === 0) return false;
+  if (invoices.every((invoice) => invoice.currency === invoices[0].currency)) {
+    return combinedAmountMatches(transaction, invoices);
+  }
+
+  let totalEurCents = 0;
+  for (const invoice of invoices) {
+    const resolved = await resolveReferenceFx(db, transaction, invoice);
+    if (resolved.invoiceEurCents === null) return false;
+    totalEurCents += resolved.invoiceEurCents;
+  }
+  return transaction.eurCents !== null && transaction.eurCents === totalEurCents;
+}
+
 function fxRateReason(transaction: CandidateWithEur, invoiceCurrency: string): string {
   if (transaction.currency !== 'USD' || invoiceCurrency !== 'EUR' || transaction.eurCents === null) return '';
   const rate = transaction.fxRateUsed === null
@@ -459,6 +508,14 @@ export async function runReconciliation(db: DbClient): Promise<ReconcileDashboar
       txCandidates.push({ ...transaction, ...await resolveEurAmount(db, transaction) });
     }
     const availableInvoices = new Map(invoices.map((invoice) => [invoice.invoice_no, invoice]));
+    const uniquePartnerIbans = await db.all<Array<{ iban: string; partner_no: string }>>(
+      `SELECT iban, MIN(partner_no) AS partner_no
+       FROM partners
+       WHERE iban IS NOT NULL
+       GROUP BY iban
+       HAVING COUNT(*)=1`,
+    );
+    const uniquePartnerIbanSet = new Set(uniquePartnerIbans.map((partner) => partner.iban));
     const unassignedTransactions = new Map(txCandidates.map((transaction) => [transaction.tx_id, transaction]));
     const issues = new Map<string, string>();
     const blockedByReference = new Set<string>();
@@ -518,9 +575,53 @@ export async function runReconciliation(db: DbClient): Promise<ReconcileDashboar
       });
       if (candidates.length === 1) {
         const invoice = candidates[0];
+        if (transaction.currency !== invoice.currency) {
+          const resolved = await resolveReferenceFx(db, transaction, invoice);
+          if (resolved.invoiceEurCents === null) {
+            const reason = `No USD/EUR FX rate is available for booking date ${transaction.booking_date}; invoice reference matching could not be evaluated.`;
+            await db.run(
+              `UPDATE bank_transactions SET reconcile_status='unmatched', reconcile_reason=? WHERE tx_id=?`,
+              reason,
+              transaction.tx_id,
+            );
+            await db.run(
+              `UPDATE invoices SET reconcile_status='unmatched', reconcile_reason=? WHERE invoice_no=?`,
+              reason,
+              invoice.invoice_no,
+            );
+            unassignedTransactions.delete(transaction.tx_id);
+            availableInvoices.delete(invoice.invoice_no);
+            blockedByReference.add(transaction.tx_id);
+            continue;
+          }
+        }
         await confirm(transaction, invoice, 'reference', `Invoice number ${invoice.invoice_no} appears in the bank reference.`);
       } else if (candidates.length > 1) {
-        if (combinedAmountMatches(transaction, candidates)) {
+        const missingFxInvoices: InvoiceCandidate[] = [];
+        for (const invoice of candidates) {
+          if (transaction.currency === invoice.currency) continue;
+          const resolved = await resolveReferenceFx(db, transaction, invoice);
+          if (resolved.invoiceEurCents === null) missingFxInvoices.push(invoice);
+        }
+        if (missingFxInvoices.length > 0) {
+          const reason = `No USD/EUR FX rate is available for booking date ${transaction.booking_date}; invoice reference matching could not be evaluated.`;
+          await db.run(
+            `UPDATE bank_transactions SET reconcile_status='unmatched', reconcile_reason=? WHERE tx_id=?`,
+            reason,
+            transaction.tx_id,
+          );
+          for (const invoice of missingFxInvoices) {
+            await db.run(
+              `UPDATE invoices SET reconcile_status='unmatched', reconcile_reason=? WHERE invoice_no=?`,
+              reason,
+              invoice.invoice_no,
+            );
+            availableInvoices.delete(invoice.invoice_no);
+          }
+          unassignedTransactions.delete(transaction.tx_id);
+          issues.set(transaction.tx_id, reason);
+          blockedByReference.add(transaction.tx_id);
+        } else if (await combinedReferenceAmountMatches(db, transaction, candidates)) {
           const fxReason = fxRateReason(transaction, candidates[0].currency);
           const explanation = `Invoice numbers ${candidates.map((invoice) => invoice.invoice_no).join(', ')} appear in the bank reference and their combined amount matches the transaction.${fxReason ? ` ${fxReason}` : ''}`;
           for (const invoice of candidates) {
@@ -536,44 +637,62 @@ export async function runReconciliation(db: DbClient): Promise<ReconcileDashboar
     for (const transaction of [...unassignedTransactions.values()]) {
       if (blockedByReference.has(transaction.tx_id)) continue;
       if (!transaction.counterparty_iban) continue;
-      const candidates = [...availableInvoices.values()].filter(
+      if (!uniquePartnerIbanSet.has(transaction.counterparty_iban)) continue;
+      const partnerCandidates = [...availableInvoices.values()].filter(
         (invoice) => invoice.partner_iban === transaction.counterparty_iban,
       );
-      const exactAmount = candidates.filter((invoice) => amountMatches(transaction, invoice));
-      const selected = candidates.length === 1 ? candidates[0] : exactAmount.length === 1 ? exactAmount[0] : undefined;
+      const dateCandidates = partnerCandidates.filter(
+        (invoice) => daysBetween(transaction.booking_date, invoice.invoice_date) <= 7,
+      );
+      if (transaction.currency === 'USD' && transaction.eurCents === null && dateCandidates.length > 0) {
+        issues.set(
+          transaction.tx_id,
+          `No USD/EUR rate is available for booking date ${transaction.booking_date}; IBAN amount matching could not be evaluated.`,
+        );
+      }
+      const exactAmount = dateCandidates.filter((invoice) => amountMatches(transaction, invoice));
+      const selected = exactAmount.length === 1 ? exactAmount[0] : undefined;
       if (selected) {
-        const amountIdentifiesInvoice = candidates.length > 1;
-        const fxReason = amountIdentifiesInvoice ? fxRateReason(transaction, selected.currency) : '';
+        const amountIdentifiesInvoice = dateCandidates.length > 1;
+        const fxReason = fxRateReason(transaction, selected.currency);
         await confirm(
           transaction,
           selected,
           'iban',
-          `Counterparty IBAN matches partner ${selected.partner_no}${amountIdentifiesInvoice ? ' and the amount identifies the invoice' : ''}.${fxReason ? ` ${fxReason}` : ''}`,
+          `Counterparty IBAN matches partner ${selected.partner_no}; the invoice date is within 7 days of the booking date${amountIdentifiesInvoice ? ' and the amount identifies the invoice' : ' and the amount matches'}.${fxReason ? ` ${fxReason}` : ''}`,
         );
-      } else if (candidates.length > 1) {
+      } else if (dateCandidates.length > 1 && exactAmount.length > 1) {
         issues.set(transaction.tx_id, 'Several eligible invoices belong to the IBAN-matched partner.');
+      } else if (dateCandidates.length > 1) {
+        issues.set(transaction.tx_id, 'Several eligible invoices belong to the IBAN-matched partner, but no unique amount match was found within 7 days.');
       }
     }
 
     for (const transaction of [...unassignedTransactions.values()]) {
       if (blockedByReference.has(transaction.tx_id)) continue;
       const candidates = [...availableInvoices.values()].filter((invoice) => {
-        const date = invoice.due_date ?? invoice.invoice_date;
         return invoice.currency === 'EUR'
           && amountMatches(transaction, invoice)
-          && daysBetween(transaction.booking_date, date) <= 3;
+          && daysBetween(transaction.booking_date, invoice.invoice_date) <= 7;
       });
       if (candidates.length === 1) {
         const invoice = candidates[0];
         const fxReason = fxRateReason(transaction, invoice.currency);
-        await confirm(
-          transaction,
-          invoice,
-          'heuristic',
-          `EUR amount matches and booking date is within 3 days of the invoice ${invoice.due_date ? 'due date' : 'date'}.${fxReason ? ` ${fxReason}` : ''}`,
+        const reason = `EUR amount matches and booking date is within 7 days of the invoice date.${fxReason ? ` ${fxReason}` : ''}`;
+        await db.run(
+          `UPDATE bank_transactions SET reconcile_status='heuristic', reconcile_reason=? WHERE tx_id=?`,
+          reason,
+          transaction.tx_id,
         );
+        await db.run(
+          `UPDATE invoices SET reconcile_status='heuristic', reconcile_reason=? WHERE invoice_no=?`,
+          reason,
+          invoice.invoice_no,
+        );
+        unassignedTransactions.delete(transaction.tx_id);
+        availableInvoices.delete(invoice.invoice_no);
       } else if (candidates.length > 1) {
-        issues.set(transaction.tx_id, 'More than one invoice has the same amount within the date window.');
+        issues.set(transaction.tx_id, 'More than one invoice has the same amount within the 7-day invoice-date window.');
       }
     }
 
@@ -685,7 +804,7 @@ async function confirmManualReconciliationImpl(db: DbClient, input: unknown): Pr
     const transactionRows = await db.all<Array<{ tx_id: string }>>(
       `SELECT tx_id FROM bank_transactions
        WHERE tx_id IN (${txIds.map(() => '?').join(',')})
-         AND (reconcile_status IS NULL OR reconcile_status='unmatched')`,
+         AND (reconcile_status IS NULL OR reconcile_status!='matched')`,
       ...txIds,
     );
     if (transactionRows.length !== txIds.length) {
@@ -695,7 +814,7 @@ async function confirmManualReconciliationImpl(db: DbClient, input: unknown): Pr
     const invoiceRows = await db.all<Array<{ invoice_no: string }>>(
       `SELECT invoice_no FROM invoices
        WHERE invoice_no IN (${invoiceNos.map(() => '?').join(',')})
-         AND (reconcile_status IS NULL OR reconcile_status='unmatched') AND needs_review=FALSE
+         AND (reconcile_status IS NULL OR reconcile_status!='matched') AND needs_review=FALSE
          AND status IN ('open','corrected')`,
       ...invoiceNos,
     );

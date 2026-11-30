@@ -90,7 +90,7 @@ export interface SourceRef {
   row: number;
 }
 
-export type ReconcileStatus = 'matched' | 'unmatched';
+export type ReconcileStatus = 'matched' | 'unmatched' | 'heuristic';
 export type ReconciliationMethod = 'reference' | 'iban' | 'heuristic' | 'manual';
 
 export interface MatchedReconciliation {
