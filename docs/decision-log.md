@@ -108,11 +108,13 @@ Goal: the operator uploads everything once and watches it run. The design must h
 
 #### Requirement 2: Asynchronous reconciliation with two progress bars
 
-Goal: reconciliation of large data sets never holds a request open, and user always sees how far it has come.
+Goal: reconciliation of large data sets never holds a request open, limits each run to a manageable period, and keeps the operator informed of progress.
 
-- **Job exclusivity and batching.** Run Reconciliation creates a job and returns at once. A `reconciliation_jobs` table persists status, start and end time, counters and a result summary. Only one background job may be `processing` across the system: import and reconciliation jobs are mutually exclusive, and another job cannot start until the current one finishes, fails, or is cancelled. Reconciliation processes bank transactions in batches of 1,000.
-- **Job interruption and cancellation.** If the server stops unexpectedly, the interrupted job stays `processing` until the next server startup, when recovery marks it `failed`. If the user cancels a job, it is marked `cancelled`.
-- **Two progress bars.** One shows invoices processed of invoices total, the other bank transactions processed of transactions total.
+- **Reconciliation period selection.** Before starting reconciliation, the user must select both a start date and an end date. The UI and server must reject a request unless both dates are present and the inclusive range is no longer than three calendar months. The selected period is persisted with the reconciliation job and determines which data is processed.
+- **Asynchronous job creation.** Starting reconciliation creates a background job and returns its job id immediately. A `reconciliation_jobs` table persists the selected period, status, start and end time, counters and a result summary.
+- **Job exclusivity and batching.** Only one background job may be `processing` across the system: import and reconciliation jobs are mutually exclusive, and a new job cannot start until the current job finishes, fails or is cancelled. Reconciliation processes the selected bank transactions in batches of 1,000.
+- **Live progress.** The UI provides two progress bars: one shows invoices processed out of the total invoices, and the other shows bank transactions processed out of the total bank transactions.
+- **Job interruption and cancellation.** If the server stops unexpectedly, the interrupted job remains `processing` until the next server startup, when recovery marks it `failed` and records an interruption reason and end time. If the user cancels a job, it is marked `cancelled`.
 
 #### Requirement 3: Chart of Accounts
 
